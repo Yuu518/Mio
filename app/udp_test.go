@@ -97,6 +97,63 @@ func TestPacketRelay(t *testing.T) {
 	}
 }
 
+func TestShadowsocksSingleKey(t *testing.T) {
+	for _, size := range []int{16, 32} {
+		method := fmt.Sprintf("2022-blake3-aes-%d-gcm", size*8)
+		t.Run(method, func(t *testing.T) {
+			key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", size)))
+			raw := fmt.Sprintf(`inbounds:
+  - name: personal
+    type: shadowsocks
+    listen: "127.0.0.1"
+    port: 0
+    cipher: %s
+    password: %q
+`, method, key)
+			cfg, err := config.Decode([]byte(raw), testutil.Dir(t))
+			check(t, err)
+			check(t, Check(cfg, builtin.Lookup))
+			s, err := Start(cfg, builtin.Lookup)
+			check(t, err)
+			defer s.Close()
+			addr := s.listeners[loopback].Addr().String()
+			dial := func(network string) net.Conn {
+				c, err := net.DialTimeout(network, addr, time.Second)
+				check(t, err)
+				t.Cleanup(func() { c.Close() })
+				check(t, c.SetDeadline(time.Now().Add(3*time.Second)))
+				return c
+			}
+			kind := fmt.Sprintf("ss%d", size*8)
+			stream, err := testclient.Dial(dial("tcp"), echo(t), kind, key, method)
+			check(t, err)
+			exchange(t, stream, []byte("stream"))
+			stream.Close()
+			dst := udpEcho(t)
+			packets, err := testclient.Packet(dial("udp"), dst, kind, key, method)
+			check(t, err)
+			defer packets.Close()
+			_, err = packets.WriteTo([]byte("packet"), net.UDPAddrFromAddrPort(dst))
+			check(t, err)
+			b := make([]byte, 2048)
+			n, from, err := packets.ReadFrom(b)
+			check(t, err)
+			if string(b[:n]) != "packet" || from.String() != dst.String() {
+				t.Fatal(n, from)
+			}
+			check(t, s.Close())
+			store, err := accounting.Open(cfg.State.Path, time.Hour, nil)
+			check(t, err)
+			defer store.Close()
+			up, down, err := store.Usage("personal", 1)
+			check(t, err)
+			if up != 12 || down != 12 {
+				t.Fatal(up, down)
+			}
+		})
+	}
+}
+
 func TestShadowsocksUDPReload(t *testing.T) {
 	cfg, _ := fixture(t, "ss128")
 	in := cfg.Inbounds[0]
@@ -226,23 +283,23 @@ func TestSnellCredentials(t *testing.T) {
 				if mode == "userkey" {
 					userKey = "second-secret"
 					check(t, os.WriteFile(filepath.Join(dir, "user"), []byte(userKey), 0600))
-					opts = "shared-psk-file: psk\n      auth: userkey\n    users: [{id: 7, userkey-file: user}, {id: 8, userkey-file: alternate}]"
+					opts = "shared-psk-file: psk\n    auth: userkey\n    users: [{id: 7, userkey-file: user}, {id: 8, userkey-file: alternate}]"
 					check(t, os.WriteFile(filepath.Join(dir, "alternate"), []byte("other-userkey"), 0600))
 				}
 				if len(kind) > 6 {
 					if kind[5] == '5' {
 						opts += "\n    obfs: {type: " + kind[7:] + "}"
 					} else {
-						opts = "mode: " + kind[7:] + "\n      " + opts
+						opts = "mode: " + kind[7:] + "\n    " + opts
 					}
 				}
 				cfg, err := config.Decode([]byte(fmt.Sprintf(`inbounds:
   - name: test
-    listen: 127.0.0.1:0
-    protocol: snell
-    settings:
-      version: %s
-      %s
+    listen: 127.0.0.1
+    port: 0
+    type: snell
+    version: %s
+    %s
 `, kind[5:6], opts)), dir)
 				check(t, err)
 				s, err := Start(cfg, builtin.Lookup)

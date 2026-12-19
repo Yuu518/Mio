@@ -82,7 +82,7 @@ func TestXBoardMachine(t *testing.T) {
 				return
 			}
 			w.Header().Set("ETag", `"users"`)
-			fmt.Fprintf(w, `{"users":[{"id":77,"uuid":"%s","device_limit":2,"speed_limit":50}]}`, testUUID)
+			fmt.Fprintf(w, `{"credential_protocol":"snell","users":[{"id":77,"revision":1,"credential":{"psk":"%s"},"device_limit":2,"speed_limit":50}]}`, testUUID)
 		case "/api/v2/server/alivelist":
 			fmt.Fprint(w, `{"alive":{}}`)
 		case "/api/v2/server/report":

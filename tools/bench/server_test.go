@@ -83,16 +83,17 @@ route:
 inbounds:
   - name: lab
     listen: "%s"
-`, p.Checkpoint, s.A, s.A, targetPort, s.server())
+    port: %d
+`, p.Checkpoint, s.A, s.A, targetPort, s.B, servicePort)
 	field := "password-file"
 	kind := p.Protocol
 	switch kind {
 	case "snell6":
 		field = "psk-file"
-		text.WriteString("    protocol: snell\n    settings: {version: 6, auth: per-user-psk}\n")
+		text.WriteString("    type: snell\n    version: 6\n    auth: per-user-psk\n")
 	case "ss128":
 		field = "key-file"
-		fmt.Fprintf(&text, "    protocol: shadowsocks\n    settings: {method: %s, server-key-file: server}\n", cipherName)
+		fmt.Fprintf(&text, "    type: shadowsocks\n    cipher: %s\n    server-key-file: server\n", cipherName)
 		if err = os.WriteFile(filepath.Join(dir, "server"), []byte(s.secret(kind, 0)), 0600); err != nil {
 			return zero, nil, err
 		}
@@ -104,7 +105,7 @@ inbounds:
 		if kind == "vmess" || kind == "vless" {
 			field = "uuid-file"
 		}
-		fmt.Fprintf(&text, "    protocol: %s\n    tls: {cert-file: cert, key-file: key}\n", kind)
+		fmt.Fprintf(&text, "    type: %s\n    certificate: cert\n    private-key: key\n", kind)
 		if kind == "hysteria2" {
 			text.WriteString("    transport: {type: quic}\n")
 		}

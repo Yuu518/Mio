@@ -15,6 +15,37 @@ import (
 	"mio/testutil"
 )
 
+func TestDeletedNodeResponse(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		for _, tc := range []struct {
+			status int
+			state  string
+			revoke bool
+		}{
+			{410, "unavailable", true},
+			{410, "", false},
+			{400, "", false},
+			{403, "", false},
+			{503, "unavailable", false},
+		} {
+			p := fixturePanel(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Xboard-Node-State", tc.state)
+				w.WriteHeader(tc.status)
+			})
+			p.Version, p.Mode, p.NodeID, p.MachineID, p.Protocol = version, "node", 7, 0, "snell"
+			c, err := New(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Fetch(t.Context(), Member{7, "snell"}, nil, 10)
+			c.Close()
+			if err == nil || errors.Is(err, ErrDisabled) != tc.revoke {
+				t.Fatalf("V%d HTTP %d state %q: %v", version, tc.status, tc.state, err)
+			}
+		}
+	}
+}
+
 func TestMembershipResponses(t *testing.T) {
 	for _, tt := range []struct {
 		body  string

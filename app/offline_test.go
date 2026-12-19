@@ -59,10 +59,10 @@ func testOfflineRestart(t *testing.T, credentials string) {
 			fmt.Fprintf(w, `{"node_config":{"protocol":"snell","version":6,"listen_ip":"127.0.0.1","server_port":%d,"multi_user_authentication":"psk"},"capabilities":{"report_ack":true,"report_parts":true}}`, port)
 		case "/api/v2/server/user":
 			if phase.Load() == 2 {
-				fmt.Fprint(w, `{"users":[]}`)
+				fmt.Fprint(w, `{"credential_protocol":"snell","users":[]}`)
 				return
 			}
-			fmt.Fprintf(w, `{"users":[{"id":77,"uuid":"%s"}]}`, testUUID)
+			fmt.Fprintf(w, `{"credential_protocol":"snell","users":[{"id":77,"revision":1,"credential":{"psk":"%s"}}]}`, testUUID)
 		default:
 			w.WriteHeader(404)
 		}

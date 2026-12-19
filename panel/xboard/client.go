@@ -187,6 +187,9 @@ func (c *Client) do(ctx context.Context, id int64, path string, body, out any, t
 	if resp.StatusCode == 403 && resp.Header.Get("X-Xboard-Machine-State") == "unavailable" {
 		return "", false, ErrUnavailable
 	}
+	if id > 0 && resp.StatusCode == http.StatusGone && resp.Header.Get("X-Xboard-Node-State") == "unavailable" {
+		return "", false, ErrDisabled
+	}
 	const maxBody = 32 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil || len(raw) > maxBody {

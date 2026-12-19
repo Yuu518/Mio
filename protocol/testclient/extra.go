@@ -35,8 +35,8 @@ func VMess(raw net.Conn, dst netip.AddrPort, key string) (net.Conn, error) {
 	}
 	return c.DialConn(raw, M.SocksaddrFromNetIP(dst))
 }
-func Socks(raw net.Conn, dst netip.AddrPort, key string) error {
-	_, err := socks.ClientHandshake5(raw, 1, M.SocksaddrFromNetIP(dst), key, key)
+func Socks(raw net.Conn, dst netip.AddrPort, username, password string) error {
+	_, err := socks.ClientHandshake5(raw, 1, M.SocksaddrFromNetIP(dst), username, password)
 	return err
 }
 func Trojan(raw net.Conn, dst netip.AddrPort, key string) error {
@@ -58,14 +58,14 @@ func AnyTLS(ctx context.Context, raw net.Conn, dst netip.AddrPort, key string) (
 	conn, err := c.CreateProxy(ctx, M.SocksaddrFromNetIP(dst))
 	return conn, func() { c.Close() }, err
 }
-func Mieru(ctx context.Context, addr, dst netip.AddrPort, key, transport string) (net.Conn, func(), error) {
+func Mieru(ctx context.Context, addr, dst netip.AddrPort, username, password, transport string) (net.Conn, func(), error) {
 	c := client.NewClient()
 	ip, port, name := addr.Addr().String(), int32(addr.Port()), "test"
 	proto := pb.TransportProtocol_TCP
 	if transport == "udp" {
 		proto = pb.TransportProtocol_UDP
 	}
-	cfg := &pb.ClientProfile{ProfileName: &name, User: &pb.User{Name: &key, Password: &key}, Servers: []*pb.ServerEndpoint{{IpAddress: &ip, PortBindings: []*pb.PortBinding{{Port: &port, Protocol: &proto}}}}}
+	cfg := &pb.ClientProfile{ProfileName: &name, User: &pb.User{Name: &username, Password: &password}, Servers: []*pb.ServerEndpoint{{IpAddress: &ip, PortBindings: []*pb.PortBinding{{Port: &port, Protocol: &proto}}}}}
 	if err := c.Store(&client.ClientConfig{Profile: cfg}); err != nil {
 		return nil, nil, err
 	}

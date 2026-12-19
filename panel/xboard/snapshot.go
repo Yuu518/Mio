@@ -16,7 +16,8 @@ import (
 
 type stamp struct {
 	users   userindex.Index[int64, User]
-	recent  userindex.Index[int64, int64]
+	recent  userindex.Index[int64, userChange]
+	removed userindex.Index[int64, int64]
 	digest  [32]byte
 	updated time.Time
 	expired bool
@@ -57,12 +58,12 @@ func (a *Archive) mix(sum *[32]byte, key, plain []byte) {
 	}
 }
 
-func deltaRows[V comparable](a *Archive, node int64, marker bool, old, next userindex.Index[int64, V], digest *[32]byte, writes *[]write) error {
+func deltaRows[V comparable](a *Archive, node int64, marker byte, old, next userindex.Index[int64, V], digest *[32]byte, writes *[]write) error {
 	var zero V
 	return next.Diff(old, func(id int64, before, after V) error {
 		key := a.userKey(node, id)
-		if marker {
-			key = append(key, 1)
+		if marker != 0 {
+			key = append(key, marker)
 		}
 		if before != zero {
 			raw, err := json.Marshal(before)
@@ -102,7 +103,7 @@ func (a *Archive) Save(items map[int64]Saved) error {
 	if a == nil {
 		return nil
 	}
-	next := manifest{Version: 2, Nodes: make(map[int64]record, len(items))}
+	next := manifest{Version: 5, Nodes: make(map[int64]record, len(items))}
 	versions := make(map[int64]stamp, len(items))
 	var writes []write
 	for id, item := range items {
@@ -112,16 +113,19 @@ func (a *Archive) Save(items map[int64]Saved) error {
 		s := *item.Snapshot
 		prev := a.versions[id]
 		digest := prev.digest
-		if err := deltaRows(a, id, false, prev.users, s.users, &digest, &writes); err != nil {
+		if err := deltaRows(a, id, 0, prev.users, s.users, &digest, &writes); err != nil {
 			return err
 		}
-		if err := deltaRows(a, id, true, prev.recent, s.recent, &digest, &writes); err != nil {
+		if err := deltaRows(a, id, 1, prev.recent, s.recent, &digest, &writes); err != nil {
+			return err
+		}
+		if err := deltaRows(a, id, 2, prev.removed, s.removed, &digest, &writes); err != nil {
 			return err
 		}
 		if !a.tracked && !prev.updated.IsZero() && digest == prev.digest {
 			item.Updated = prev.updated
 		}
-		versions[id] = stamp{users: s.users, recent: s.recent, digest: digest, updated: item.Updated}
+		versions[id] = stamp{users: s.users, recent: s.recent, removed: s.removed, digest: digest, updated: item.Updated}
 		s.Counts = nil
 		item.Snapshot = &s
 		next.Nodes[id] = record{item, digest}
@@ -190,7 +194,7 @@ func (a *Archive) readRows(b *kv.Bucket, id int64, node record) error {
 	e := node.Snapshot.edit()
 	var digest [32]byte
 	for key, data := range b.Prefix(a.nodeKey(id)) {
-		if len(key) != 48 && (len(key) != 49 || key[48] != 1) {
+		if len(key) != 48 && (len(key) != 49 || key[48] != 1 && key[48] != 2) {
 			return errors.New("invalid user cache key")
 		}
 		uid := int64(binary.BigEndian.Uint64(key[40:48]))
@@ -202,19 +206,27 @@ func (a *Archive) readRows(b *kv.Bucket, id int64, node record) error {
 			return err
 		}
 		a.mix(&digest, key, raw)
+		if len(key) == 49 && key[48] == 2 {
+			var revision int64
+			if json.Unmarshal(raw, &revision) != nil || revision <= 1 {
+				return errors.New("invalid removed user revision")
+			}
+			e.removed.Set(uid, revision)
+			continue
+		}
 		if len(key) == 49 {
-			var until int64
-			if err := json.Unmarshal(raw, &until); err != nil {
+			var change userChange
+			if err := json.Unmarshal(raw, &change); err != nil {
 				return err
 			}
-			e.recent.Set(uid, until)
+			e.recent.Set(uid, change)
 			continue
 		}
 		var u User
 		if err := json.Unmarshal(raw, &u); err != nil {
 			return err
 		}
-		if u.Account.ID != uid || u.Password == "" {
+		if u.Account.ID != uid || u.Auth.Key == "" || u.Account.Revision < 1 {
 			return errors.New("invalid cached user")
 		}
 		e.set(uid, u)
@@ -251,11 +263,11 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 		if err = json.Unmarshal(raw, &saved); err != nil {
 			return err
 		}
-		if saved.Version == 0 {
+		if saved.Version == 0 || saved.Version >= 2 && saved.Version <= 4 {
 			legacy = true
-			return a.readLegacy(b, raw, items, maxAge)
+			return nil
 		}
-		if saved.Version != 2 || saved.Nodes == nil {
+		if saved.Version != 5 || saved.Nodes == nil {
 			return errors.New("unknown XBoard cache format")
 		}
 		index = sha256.Sum256(raw)
@@ -271,7 +283,7 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 			if err := a.readRows(b, id, node); err != nil {
 				return err
 			}
-			versions[id] = stamp{users: s.users, recent: s.recent, digest: node.Digest, updated: node.Updated}
+			versions[id] = stamp{users: s.users, recent: s.recent, removed: s.removed, digest: node.Digest, updated: node.Updated}
 			items[id] = node.Saved
 		}
 		return nil
@@ -282,6 +294,7 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 	a.index, a.versions = index, versions
 	if legacy {
 		a.versions = nil
+		return nil, a.Save(nil)
 	}
 	return items, nil
 }

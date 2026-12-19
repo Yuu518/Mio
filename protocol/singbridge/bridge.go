@@ -54,7 +54,7 @@ func PasswordAuth(c protocol.Credentials, h protocol.Handle) (*auth.Authenticato
 	users := make([]auth.User, len(ids))
 	for i, id := range ids {
 		names[values[i]] = id
-		users[i] = auth.User{Username: values[i], Password: values[i]}
+		users[i] = auth.User{Username: values[i], Password: c.Entry(id).Secret}
 	}
 	return auth.NewAuthenticator(users), Handler{Handle: h, Names: names}, nil
 }
@@ -81,7 +81,7 @@ func (h Handler) tcp(ctx context.Context, c net.Conn, src, dst M.Socksaddr) erro
 		return h.udp(ctx, uot.NewConn(c, *req), src)
 	}
 	if h.Native != nil {
-		return h.Native(protocol.WithSourcePort(ctx,src.Port), id, src.Addr.Unmap(), c, Target(dst))
+		return h.Native(protocol.WithSourcePort(ctx, src.Port), id, src.Addr.Unmap(), c, Target(dst))
 	}
 	return h.Stream(ctx, id, c, Target(dst))
 }
@@ -136,7 +136,7 @@ func (h Handler) udp(ctx context.Context, c N.PacketConn, src M.Socksaddr) error
 	if !ok || id <= 0 || h.Packet == nil {
 		return errors.New("missing packet handler or user")
 	}
-	return h.Packet(protocol.WithSourcePort(ctx,src.Port), id, src.Addr.Unmap(), packets{c})
+	return h.Packet(protocol.WithSourcePort(ctx, src.Port), id, src.Addr.Unmap(), packets{c})
 }
 func (h Handler) NewPacketConnectionEx(ctx context.Context, c N.PacketConn, src, _ M.Socksaddr, done N.CloseHandlerFunc) {
 	err := h.udp(ctx, c, src)

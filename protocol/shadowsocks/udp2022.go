@@ -22,6 +22,7 @@ import (
 type udp2022 struct {
 	mu      sync.Mutex
 	codec   *ss2022.UDPServer
+	single  int64
 	handle  protocol.Handle
 	active  map[uint64]*channel2022
 	idle    *expiringmap.Map[uint64, *state2022]
@@ -51,10 +52,22 @@ type channel2022 struct {
 func newUDP2022(size int, server string, ids []int64, values []string, handle protocol.Handle) (*udp2022, error) {
 	decode := func(value string) ([]byte, error) {
 		key, err := base64.StdEncoding.Strict().DecodeString(value)
-		if err != nil || len(key) != size {
+		if err != nil || len(key) != size || base64.StdEncoding.EncodeToString(key) != value {
 			return nil, fmt.Errorf("expected %d-byte Base64 key", size)
 		}
 		return key, nil
+	}
+	if server == "" {
+		key, err := decode(values[0])
+		if err != nil {
+			return nil, err
+		}
+		user, err := ss2022.NewUserCipherConfig(key, true)
+		if err != nil {
+			return nil, err
+		}
+		codec := ss2022.NewUDPServer(0, user, ss2022.ServerIdentityCipherConfig{}, ss2022.PadPlainDNS)
+		return &udp2022{codec: codec, single: ids[0], handle: handle, active: make(map[uint64]*channel2022)}, nil
 	}
 	key, err := decode(server)
 	if err != nil {
@@ -109,9 +122,12 @@ func (s *udp2022) packet(ctx context.Context, pc net.PacketConn) protocol.Packet
 			if err != nil {
 				return err
 			}
-			user, err := strconv.ParseInt(name, 10, 64)
-			if err != nil {
-				return err
+			user := s.single
+			if user == 0 {
+				user, err = strconv.ParseInt(name, 10, 64)
+				if err != nil {
+					return err
+				}
 			}
 			state = &state2022{user: user, unpacker: unpacker}
 		}
@@ -163,7 +179,7 @@ func (s *udp2022) retire() {
 func (q *channel2022) run(ctx context.Context) {
 	defer q.drain()
 	defer q.Close()
-	q.server.handle.Packet(protocol.WithSourcePort(ctx,q.source.Port()), q.state.user, q.source.Addr().Unmap(), q)
+	q.server.handle.Packet(protocol.WithSourcePort(ctx, q.source.Port()), q.state.user, q.source.Addr().Unmap(), q)
 }
 
 func (q *channel2022) Close() error {

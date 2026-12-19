@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 
 	"mio/config"
 	"mio/panel/xboard"
@@ -32,7 +33,11 @@ func (n *node) prepareUsers(in config.Inbound, cred protocol.Credentials, old *n
 		if err != nil {
 			return err
 		}
-		digest := sha256.Sum256([]byte(cred.Key(v.ID) + "\x00" + cred.ServerKey))
+		data, err := json.Marshal([]any{cred.Entry(v.ID), cred.ServerKey})
+		if err != nil {
+			return err
+		}
+		digest := sha256.Sum256(data)
 		opts := userSettings{int64(v.MaxConnections), up, down, int64(v.MaxUDP)}
 		u := previous.Get(v.ID)
 		if u != nil && u.digest == digest {
@@ -52,11 +57,11 @@ func (n *node) prepareUsers(in config.Inbound, cred protocol.Credentials, old *n
 	switch {
 	case incremental:
 		err := n.panel.Changes(old.panel, func(id int64, before, after xboard.User) error {
-			if after.Password == "" {
+			if after.Account.ID == 0 {
 				edit.Set(id, nil)
 				return nil
 			}
-			if before.Password == after.Password && before.Account.Speed == after.Account.Speed {
+			if before.Auth == after.Auth && before.Account.Speed == after.Account.Speed {
 				return nil
 			}
 			return put(after.Config())

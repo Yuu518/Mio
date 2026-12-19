@@ -2,8 +2,6 @@ package xboard
 
 import (
 	"bytes"
-	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +10,7 @@ import (
 
 	"mio/adapter/kv"
 	"mio/config"
+	"mio/protocol"
 	"mio/testutil"
 )
 
@@ -50,7 +49,7 @@ func userBytes(t *testing.T, a *Archive, id int64) []byte {
 func TestSnapshotDeltaRows(t *testing.T) {
 	c, a := setupArchive(t)
 	current := &Snapshot{Member: Member{7, "snell"}, Inbound: config.Inbound{Protocol: "snell"}}
-	if err := c.reconcile(current, nil, []account{{ID: 1, UUID: uid}, {ID: 2, UUID: "bbbbbbbb-aaaa-4aaa-bbbb-aaaaaaaaaaaa"}}, 10); err != nil {
+	if err := c.reconcile(current, nil, []account{{ID: 1, Credential: credential{PSK: uid}, Revision: 1}, {ID: 2, Credential: credential{PSK: "bbbbbbbb-aaaa-4aaa-bbbb-aaaaaaaaaaaa"}, Revision: 1}}, 10); err != nil {
 		t.Fatal(err)
 	}
 	save := func(s *Snapshot) {
@@ -61,10 +60,10 @@ func TestSnapshotDeltaRows(t *testing.T) {
 	save(current)
 	one, two := userBytes(t, a, 1), userBytes(t, a, 2)
 	for i, raw := range []string{
-		`{"action":"add","users":[{"id":2,"uuid":"bbbbbbbb-aaaa-4aaa-bbbb-aaaaaaaaaaaa","speed_limit":4,"device_limit":3}]}`,
-		`{"action":"add","users":[{"id":2,"uuid":"cccccccc-aaaa-4aaa-bbbb-aaaaaaaaaaaa"}]}`,
-		`{"action":"remove","users":[{"id":2}]}`,
-		`{"action":"add","users":[{"id":3,"uuid":"aaaaaaaa-bbbb-4aaa-bbbb-aaaaaaaaaaaa"}]}`,
+		`{"credential_protocol":"snell","action":"add","users":[{"id":2,"revision":1,"credential":{"psk":"bbbbbbbb-aaaa-4aaa-bbbb-aaaaaaaaaaaa"},"speed_limit":4,"device_limit":3}]}`,
+		`{"credential_protocol":"snell","action":"add","users":[{"id":2,"revision":2,"credential":{"psk":"cccccccc-aaaa-4aaa-bbbb-aaaaaaaaaaaa"}}]}`,
+		`{"credential_protocol":"snell","action":"remove","users":[{"id":2,"revision":2}]}`,
+		`{"credential_protocol":"snell","action":"add","users":[{"id":3,"revision":1,"credential":{"psk":"aaaaaaaa-bbbb-4aaa-bbbb-aaaaaaaaaaaa"}}]}`,
 	} {
 		next, err := c.Delta(Event{ID: 7, Data: []byte(raw)}, current, 10)
 		if err != nil {
@@ -104,68 +103,25 @@ func TestSnapshotDeltaRows(t *testing.T) {
 	}
 }
 
-func TestMigrateUserCache(t *testing.T) {
-	for _, split := range []bool{false, true} {
-		c, a := setupArchive(t)
-		s := &Snapshot{Member: Member{7, "snell"}, Inbound: config.Inbound{Protocol: "snell"}}
-		accountList := []account{{ID: 1, UUID: uid, Devices: 2, Speed: 10}}
-		saved := map[string]any{"Member": s.Member, "Inbound": s.Inbound}
-		node := map[string]any{"Snapshot": saved, "Updated": time.Now()}
-		nodes := map[string]any{"7": node}
-		var data any = nodes
-		var encrypted []byte
-		if split {
-			data = map[string]any{"Nodes": nodes}
-			list := legacyUsers{Accounts: accountList, Passwords: map[int64]string{1: uid}, Limits: map[int64]int{1: 2}}
-			raw, err := json.Marshal(list)
-			if err != nil {
-				t.Fatal(err)
-			}
-			digest := [32]byte{1, 2, 3}
-			node["Digest"] = digest
-			aad := append(binary.BigEndian.AppendUint64(a.aad[:], 7), digest[:]...)
-			encrypted = a.aead.Seal(nil, nil, raw, aad)
-		} else {
-			saved["Accounts"] = accountList
-			saved["Credentials"] = map[string]any{"Users": map[int64]string{1: uid}}
-			saved["Limits"] = map[int64]int{1: 2}
-		}
-		raw, err := json.Marshal(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = a.db.Update(func(tx *kv.Tx) error {
+func TestDiscardUUIDSnapshot(t *testing.T) {
+	_, a := setupArchive(t)
+	for _, raw := range []string{`{"Nodes":{}}`, `{"Version":2,"Nodes":{}}`, `{"Version":3,"Nodes":{}}`, `{"Version":4,"Nodes":{}}`} {
+		err := a.db.Update(func(tx *kv.Tx) error {
 			b, err := tx.Ensure(archiveBucket)
 			if err != nil {
 				return err
 			}
-			if split {
-				if err = b.Put(a.nodeKey(7), encrypted); err != nil {
-					return err
-				}
+			if err = b.Put(a.userKey(7, 1), []byte("obsolete")); err != nil {
+				return err
 			}
-			return b.Put(a.key[:], a.aead.Seal(nil, nil, raw, a.aad[:]))
-		}); err != nil {
-			t.Fatal(err)
-		}
-		items, err := a.Load(0)
-		if err != nil || !a.NeedsMigration() {
-			t.Fatal("expected legacy snapshot", err)
-		}
-		if err = a.Save(items); err != nil {
-			t.Fatal(err)
-		}
-		a, err = c.Archive(a.db)
+			return b.Put(a.key[:], a.aead.Seal(nil, nil, []byte(raw), a.aad[:]))
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		items, err = a.Load(0)
-		if err != nil || a.NeedsMigration() {
-			t.Fatal("migration failed", err)
-		}
-		user := items[7].Snapshot.User(1)
-		if user.Password != uid || user.Limit != 2 || user.Account.Speed != 10 || len(userBytes(t, a, 1)) == 0 {
-			t.Fatal("lost migrated user")
+		items, err := a.Load(0)
+		if err != nil || len(items) != 0 || len(userBytes(t, a, 1)) != 0 {
+			t.Fatal("restored old credential", err)
 		}
 	}
 }
@@ -175,7 +131,7 @@ func benchmarkUsers(size int) *Snapshot {
 	e := snap.edit()
 	for id := int64(1); id <= int64(size); id++ {
 		key := fmt.Sprintf("aaaaaaaa-bbbb-4aaa-bbbb-%012d", id)
-		e.set(id, User{Account: account{ID: id, UUID: key}, Password: key})
+		e.set(id, User{Account: account{ID: id, Credential: credential{PSK: key}, Revision: 1}, Auth: protocol.Credential{Key: key}})
 	}
 	e.finish(snap)
 	return snap
@@ -186,7 +142,7 @@ func BenchmarkUserDelta(b *testing.B) {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
 			c := new(Client)
 			snap := benchmarkUsers(size)
-			ev := Event{ID: 7, Data: []byte("{\"action\":\"add\",\"users\":[{\"id\":2,\"uuid\":\"aaaaaaaa-bbbb-4aaa-bbbb-000000000002\",\"speed_limit\":10}]}")}
+			ev := Event{ID: 7, Data: []byte("{\"credential_protocol\":\"snell\",\"action\":\"add\",\"users\":[{\"id\":2,\"revision\":1,\"credential\":{\"psk\":\"aaaaaaaa-bbbb-4aaa-bbbb-000000000002\"},\"speed_limit\":10}]}")}
 			b.ReportAllocs()
 			for b.Loop() {
 				next, err := c.Delta(ev, snap, size)

@@ -269,7 +269,7 @@ func (s *Server) syncPanel(c *xboard.Client, archive *xboard.Archive, cached map
 			slog.Info("panel.sync_recovered", "name", nodeLabel(c, id), "duration_ms", time.Since(start).Milliseconds())
 		}
 	}
-	dirty := archive.NeedsMigration() && len(cached) > 0
+	dirty := false
 	save := func() error {
 		if archive == nil || !dirty {
 			return nil

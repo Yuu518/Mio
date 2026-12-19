@@ -38,7 +38,7 @@ func recoveryPanel(t *testing.T, handle func(http.ResponseWriter, *http.Request)
 		case "/api/v2/server/config":
 			fmt.Fprintf(w, `{"node_config":{"protocol":"snell","version":6,"listen_ip":"127.0.0.1","server_port":%d,"multi_user_authentication":"psk"},"capabilities":{"report_ack":true,"report_parts":true}}`, port)
 		case "/api/v2/server/user":
-			fmt.Fprintf(w, `{"users":[{"id":77,"uuid":"%s"}]}`, testUUID)
+			fmt.Fprintf(w, `{"credential_protocol":"snell","users":[{"id":77,"revision":1,"credential":{"psk":"%s"}}]}`, testUUID)
 		default:
 			w.WriteHeader(503)
 		}
@@ -117,7 +117,11 @@ func TestGroupedPanelOfflineUpgrade(t *testing.T) {
 			} else {
 				synced.Or(2)
 			}
-			fmt.Fprintf(w, `{"users":[{"id":77,"uuid":"%s","speed_limit":100}]}`, testUUID)
+			kind := "snell"
+			if id == "1" {
+				kind = "shadowsocks"
+			}
+			fmt.Fprintf(w, `{"credential_protocol":"%s","users":[{"id":77,"revision":1,"credential":%s,"speed_limit":100}]}`, panelCredentialProtocol(kind), panelCredential(kind, testUUID))
 		default:
 			http.NotFound(w, r)
 		}

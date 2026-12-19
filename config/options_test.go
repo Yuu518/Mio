@@ -8,6 +8,20 @@ import (
 	"time"
 )
 
+func TestCredentialUsernames(t *testing.T) {
+	for _, name := range []string{"socks", "http", "naive", "mieru"} {
+		u := User{Inline: userSecrets{Username: "a:b", Password: "secret"}}
+		if _, _, err := u.Credentials(name, ""); err == nil {
+			t.Error("accepted ambiguous username", name)
+		}
+		u.Inline.Username = "alice"
+		u.Inline.Password = "a:b"
+		if _, _, err := u.Credentials(name, ""); err != nil {
+			t.Error(name, err)
+		}
+	}
+}
+
 func TestConfigurationPaths(t *testing.T) {
 	for _, tc := range []struct{ raw, path string }{
 		{"version: 1", "version"},
@@ -30,25 +44,137 @@ func TestConfigurationPaths(t *testing.T) {
 		{"panels: [{api: {token: [secret]}}]", "panels[0].api.token"},
 		{"panels: [{name: p, nodes: [{id: 1, protocol: snell}], type: xboard, api: {version: 2, token: secret, url: https://example.org}, permissions: {protocols: [trojan]}}]", "panels[0].nodes[0].protocol"},
 		{"panels: [{nodes: [{node-id: 8}]}]", "panels[0].nodes[0].node-id"},
-		{"inbounds: [{network: [tcp]}]", "inbounds[0].network"},
+		{"listeners: []", "listeners"},
+		{"inbounds: [{protocol: snell}]", "inbounds[0].protocol"},
+		{"inbounds: [{type: shadowsocks, settings: {method: aes-128-gcm}}]", "inbounds[0].settings"},
+		{"inbounds: [{type: shadowsocks, udp: true}]", "inbounds[0].udp"},
+		{"inbounds: [{target-networks: [tcp]}]", "inbounds[0].target-networks"},
 		{"inbounds: [{transport: tcp}]", "inbounds[0].transport"},
-		{"inbounds: [{protocol: vless, settings: {auth: single-psk}}]", "inbounds[0].settings.auth"},
-		{"inbounds: [{protocol: vless, settings: {flowx: test}}]", "inbounds[0].settings.flowx"},
-		{"inbounds: [{protocol: vless, transport: {type: ws, service-name: ''}}]", "inbounds[0].transport.service-name"},
-		{"inbounds: [{protocol: vless, transport: {type: tcp, max-streams: 0}}]", "inbounds[0].transport"},
-		{"inbounds: [{protocol: snell, settings: {version: 6, auth: psk}}]", "inbounds[0].settings.auth"},
-		{"inbounds: [{protocol: snell, settings: {version: 6, auth: single-psk}, users: [{id: 1}, {id: 2}]}]", "inbounds[0].settings.auth"},
-		{"inbounds: [{protocol: snell, settings: {version: 6, auth: userkey}}]", "inbounds[0].settings.shared-psk-file"},
-		{"inbounds: [{protocol: snell, settings: {version: 6, auth: per-user-psk}, obfs: {type: tls}}]", "inbounds[0].obfs"},
-		{"inbounds: [{protocol: tuic, settings: {version: 5, zero-rtt-handshake: false}}]", "inbounds[0].settings.zero-rtt-handshake"},
-		{"inbounds: [{protocol: hysteria2, tls: {alpn: [h3]}}]", "inbounds[0].tls.alpn"},
-		{"inbounds: [{protocol: hysteria2, settings: {bandwidth: {upload: 50}}}]", "inbounds[0].settings.bandwidth.upload"},
-		{"inbounds: [{protocol: vmess, users: [{id: 1, max-connections: 2}]}]", "inbounds[0].users[0].max-connections"},
-		{"inbounds: [{protocol: vless, multiplex: {enabled: true, brutal: {enabled: true, download: 5Mbps}}}]", "inbounds[0].multiplex.brutal"},
+		{"inbounds: [{type: vless, auth: single-psk}]", "inbounds[0].auth"},
+		{"inbounds: [{type: vless, flowx: test}]", "inbounds[0].flowx"},
+		{"inbounds: [{type: vless, transport: {type: ws, service-name: ''}}]", "inbounds[0].transport.service-name"},
+		{"inbounds: [{type: vless, transport: {type: tcp, max-streams: 0}}]", "inbounds[0].transport"},
+		{"inbounds: [{type: snell, version: 6, auth: psk}]", "inbounds[0].auth"},
+		{"inbounds: [{type: snell, version: 6, auth: single-psk, users: [{id: 1}, {id: 2}]}]", "inbounds[0].auth"},
+		{"inbounds: [{type: snell, version: 6, auth: userkey}]", "inbounds[0].shared-psk-file"},
+		{"inbounds: [{type: snell, version: 6, auth: per-user-psk, obfs: {type: tls}}]", "inbounds[0].obfs"},
+		{"inbounds: [{type: tuic, version: 5, zero-rtt-handshake: false}]", "inbounds[0].zero-rtt-handshake"},
+		{"inbounds: [{type: hysteria2, alpn: [h3]}]", "inbounds[0].alpn"},
+		{"inbounds: [{type: vmess, certificate: '', private-key: ''}]", "inbounds[0].certificate"},
+		{"inbounds: [{type: hysteria2, bandwidth: {upload: 50}}]", "inbounds[0].bandwidth.upload"},
+		{"inbounds: [{type: vmess, users: [{id: 1, max-connections: 2}]}]", "inbounds[0].users[0].max-connections"},
+		{"inbounds: [{type: vless, multiplex: {enabled: true, brutal: {enabled: true, download: 5Mbps}}}]", "inbounds[0].multiplex.brutal"},
 	} {
 		_, err := Decode([]byte(logBase+tc.raw), ".")
 		if err == nil || !strings.Contains(err.Error(), tc.path) || strings.Contains(err.Error(), "secret") {
 			t.Errorf("%s: %v", tc.path, err)
+		}
+	}
+}
+
+func TestInboundListenPort(t *testing.T) {
+	for _, tc := range []struct{ fields, addr, field string }{
+		{"listen: 127.0.0.1, port: 8388", "127.0.0.1:8388", ""},
+		{"listen: '::', port: 8388", "[::]:8388", ""},
+		{"listen: '2001:db8::1', port: 65535", "[2001:db8::1]:65535", ""},
+		{"port: 8388", "", "listen"},
+		{"listen: 127.0.0.1", "", "port"},
+		{"listen: '127.0.0.1:8388'", "", "listen"},
+		{"listen: '[::]:8388', port: 8388", "", "listen"},
+		{"listen: localhost, port: 8388", "", "listen"},
+		{"listen: '::', port: 65536", "", "port"},
+		{"listen: '::', port: -1", "", "port"},
+		{"listen: '::', port: '8388'", "", "port"},
+		{"listen: '::', port: 8388, network: [tcp, tcp]", "", "network"},
+		{"listen: '::', port: 8388, network: [other]", "", "network"},
+		{"listen-unix: test.sock, port: 8388", "", "listen"},
+		{"listen-unix: test.sock, listen: '::'", "", "port"},
+	} {
+		raw := "inbounds: [{name: test, type: vmess, " + tc.fields + ", users: [{id: 1, uuid-file: user}]}]"
+		c, err := Decode([]byte(raw), ".")
+		if tc.field != "" {
+			if err == nil || !strings.Contains(err.Error(), "inbounds[0]."+tc.field) {
+				t.Errorf("%s: %v", tc.fields, err)
+			}
+		} else if err != nil || c.Inbounds[0].Listen != tc.addr {
+			t.Errorf("%s: expected %s, got %v, %v", tc.fields, tc.addr, c.Inbounds, err)
+		}
+	}
+}
+
+func TestListenerOptions(t *testing.T) {
+	c, err := Decode([]byte(`inbounds:
+  - name: ss
+    type: shadowsocks
+    listen: "::"
+    port: 8388
+    cipher: 2022-blake3-aes-128-gcm
+    server-key-file: server
+    users: [{id: 7, key-file: user}]
+  - name: trojan
+    type: trojan
+    listen: 127.0.0.1
+    port: 443
+    network: [tcp]
+    certificate: cert
+    private-key: key
+    users: [{id: 9, password-file: pass}]
+`), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss, trojan := c.Inbounds[0], c.Inbounds[1]
+	if ss.Method != "2022-blake3-aes-128-gcm" || !ss.Allows("udp") || !ss.Allows("tcp") || ss.ServerKeyFile != filepath.Join("root", "server") {
+		t.Fatal("incorrect Shadowsocks listener")
+	}
+	if trojan.TLS == nil || trojan.TLS.CertFile != filepath.Join("root", "cert") || trojan.TLS.KeyFile != filepath.Join("root", "key") || trojan.Allows("udp") || !trojan.Allows("tcp") {
+		t.Fatal("incorrect Trojan listener")
+	}
+}
+
+func TestSocksCredentialLength(t *testing.T) {
+	for _, field := range []string{"username", "password"} {
+		for _, size := range []int{255, 256} {
+			user := User{}
+			user.Inline.Username, user.Inline.Password = "alice", "secret"
+			value := strings.Repeat("é", 127) + strings.Repeat("a", size-254)
+			if field == "username" {
+				user.Inline.Username = value
+			} else {
+				user.Inline.Password = value
+			}
+			_, _, err := user.Credentials("socks", "")
+			if (err == nil) != (size == 255) {
+				t.Fatalf("SOCKS %s length %d: %v", field, size, err)
+			}
+			if _, _, err := user.Credentials("http", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	key, secret, err := (User{Username: "user", Password: "pass"}).Credentials("socks", "")
+	if err != nil || key.Validate(strings.Repeat("u", 256)) == nil || secret.Validate(strings.Repeat("p", 256)) == nil {
+		t.Fatal("invalid SOCKS file credential constraints", err)
+	}
+}
+
+func TestInvalidInboundCredentials(t *testing.T) {
+	const ss = "type: shadowsocks, cipher: 2022-blake3-aes-128-gcm, "
+	for _, fields := range []string{
+		"type: vmess, id: 0, uuid: secret",
+		"type: http, password: secret",
+		"type: tuic, version: 5, password: secret",
+		"type: vless, uuid: secret, uuid-file: file",
+		"type: trojan, password: secret, users: [{id: 1, password: other}]",
+		"type: snell, version: 6, password: secret",
+		ss + "password: secret, key-file: file",
+		ss + "server-key-file: '', users: [{id: 1, password: secret}]",
+		ss + "password: secret, server-key-file: file, users: [{id: 1, password: other}]",
+		ss + "users: [{id: 1, password: secret}, {id: 2, password: other}]",
+	} {
+		raw := "inbounds: [{name: test, listen: '::', port: 8388, " + fields + "}]"
+		if _, err := Decode([]byte(raw), "."); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v", fields, err)
 		}
 	}
 }
@@ -66,7 +192,7 @@ func TestFullConfiguration(t *testing.T) {
 	if p.Mode != "machine" || p.MachineID != 1 || p.Version != 2 || p.Retry.Jitter != 0.2 || p.MaxStale != 6*time.Hour || p.RateScope != "panel-user" || !p.AutoPush || !p.AutoPull || p.TLS == nil || p.TLS.KeyFile != filepath.Join("root", "tls", "privkey.pem") {
 		t.Fatal("incorrect panel defaults or overrides")
 	}
-	if cfg.State.Checkpoint != 5*time.Second || cfg.Log.Level != "info" || cfg.Limits.Buffers.TCP != 96<<20 || !cfg.State.StoreDNS.Enabled || len(cfg.Inbounds) != 15 {
+	if cfg.State.Checkpoint != 5*time.Second || cfg.Log.Level != "info" || cfg.Limits.Buffers.TCP != 96<<20 || !cfg.State.StoreDNS.Enabled || len(cfg.Inbounds) != 16 {
 		t.Fatal("incorrect global settings")
 	}
 	vless := cfg.Inbounds[0]
@@ -83,19 +209,22 @@ func TestFullConfiguration(t *testing.T) {
 func TestTransportSettings(t *testing.T) {
 	c, err := Decode([]byte(`inbounds:
   - name: x
-    protocol: vmess
-    listen: '127.0.0.1:1111'
+    type: vmess
+    listen: '127.0.0.1'
+    port: 1111
     transport: {type: xhttp, mode: stream-up, path: /x, max-buffered-posts: 10}
     users: [{id: 1, uuid-file: user}]
   - name: k
-    protocol: vmess
-    listen: '127.0.0.1:1112'
+    type: vmess
+    listen: '127.0.0.1'
+    port: 1112
     transport: {type: mkcp, mtu: 1350, header: {type: none}}
     users: [{id: 1, uuid-file: user}]
   - name: h
-    protocol: hysteria2
-    listen: '127.0.0.1:1113'
-    settings: {bandwidth: {upload: 0, download: 1Gbps}}
+    type: hysteria2
+    listen: '127.0.0.1'
+    port: 1113
+    bandwidth: {upload: 0, download: 1Gbps}
     users: [{id: 1, password-file: user}]
 `), ".")
 	if err != nil {
@@ -104,5 +233,34 @@ func TestTransportSettings(t *testing.T) {
 	x, k, h := c.Inbounds[0], c.Inbounds[1], c.Inbounds[2]
 	if x.XHTTP.Mode != "stream-up" || x.XHTTP.MaxBuffered != 10 || k.KCP.MTU != 1350 || k.KCP.Header.Type != "none" || h.UpMbps != 0 || h.DownMbps != 1000 {
 		t.Fatal("transport options lost")
+	}
+}
+
+func TestSeparateCredentialFiles(t *testing.T) {
+	for _, kind := range []string{"socks", "http", "naive", "mieru", "tuic"} {
+		u := User{Password: "password"}
+		if kind == "tuic" {
+			u = User{UUID: "uuid"}
+		}
+		if u.validate(kind, "") == nil {
+			t.Errorf("%s accepted one file", kind)
+		}
+		if kind == "tuic" {
+			u.Password = "password"
+		} else {
+			u.Username = "username"
+		}
+		if err := u.validate(kind, ""); err != nil {
+			t.Error(kind, err)
+		}
+		u.PSK = "unexpected"
+		first := "username-file"
+		if kind == "tuic" {
+			first = "uuid-file"
+		}
+		err := u.validate(kind, "")
+		if err == nil || !strings.Contains(err.Error(), first) || !strings.Contains(err.Error(), "password-file") || !strings.Contains(err.Error(), "psk-file") {
+			t.Errorf("%s: incomplete credential error: %v", kind, err)
+		}
 	}
 }

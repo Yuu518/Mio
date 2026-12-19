@@ -23,7 +23,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -mod=readonly -trimpat
 ./dist/mio-linux-amd64 check -c configs/dns.yaml
 ```
 
-配置仅包含 `log`、`state`、`panels`、`inbounds`、`dns`、`route`、`outbounds`、`limits` 和 `timeouts` 九类顶层字段。按需填写，至少要启用一个入站、面板或 DNS 监听。协议版本写在 `inbounds[].settings.version`，面板 API 版本写在 `panels[].api.version`。
+配置仅包含 `log`、`state`、`panels`、`inbounds`、`dns`、`route`、`outbounds`、`limits` 和 `timeouts` 九类顶层字段。按需填写，至少要启用一个入站、面板或 DNS 监听。本地入站用 `type` 选择协议，`listen` 和 `port` 分别填写 IP 和端口，协议参数直接放在入站下。面板 API 版本写在 `panels[].api.version`。
 
 `check` 校验 YAML、资源预算、本地认证材料、规则、协议适配器和 DNS 上游语法。不会监听端口、创建状态库或联系面板。启动使用 `mio run -c <配置路径>`。收到 SIGINT 或 SIGTERM 时关闭监听和会话，等待计量写入并关闭数据库。
 
@@ -43,6 +43,18 @@ mio -D /srv/mio run -c conf/node.yaml
 省略 `-D` 时，配置文件中的相对路径沿用 YAML 所在目录，插件和显式指定的 `-state-dir` 仍要求绝对路径。仓库中的示例都设置了 `state.path: data/state.db`。新安装的服务通过 `-D .` 选择工作目录，数据库位置由 YAML 指定。独立进程须使用各自的状态库。密钥、证书、令牌、运行状态请放在仓库之外，示例可复制到部署目录后再填写。
 
 ## 示例与当前能力
+
+个人使用 SS2022 时，用 `openssl rand -base64 16` 生成一把密钥，替换下方占位符。客户端使用同一把密钥。示例监听双栈地址，默认允许 TCP 和 UDP。省略 `state` 时，运行账户需要能在工作目录创建 `state.db`。
+
+```yaml
+inbounds:
+  - name: ss2022
+    type: shadowsocks
+    listen: "::"
+    port: 8388
+    cipher: 2022-blake3-aes-128-gcm
+    password: "<替换为生成的 Base64 密钥>"
+```
 
 [完整配置](configs/full.yaml) 展示所有分组、12 种协议、三种 Snell 认证和 Tailscale 分流。它引用[本地规则](configs/rules/blocked.txt)及部署目录的证书和凭据。各字段的默认值、适用范围和重载要求见[配置参考](docs/configuration.md)。
 
@@ -170,7 +182,7 @@ panels:
 
 迁移已有节点时，在每个节点下用 `name` 保留原面板条目名称，同时保持 URL、令牌和节点设置不变，以便复用离线快照和待上报流量。新节点可省略名称，Mio 会用面板名和 ID 生成稳定的名称，例如 `main-2`。
 
-对照 XBoard `695fc79`。V2 机器模式从面板拉取成员，共享机器凭据和控制连接。只接入一个节点时，在 `nodes` 中保留一项，使用服务端令牌。`nodes` 和 `machine-id` 互斥。生产接入需要 HTTPS。支持 HTTP 条件拉取、WebSocket 通知或增量同步。REALITY、VLESS 额外解密、XHTTP、mKCP、Shadowsocks 插件与自定义出口的字段见[协议说明](docs/protocols.md)。
+面板需支持[独立协议凭据](docs/protocols.md#xboard)。升级前请先完成 XBoard 数据库迁移。首次启动会清除旧认证快照，需要在线同步。用户须刷新原订阅。V2 机器模式从面板拉取成员，共享机器凭据和控制连接。只接入一个节点时，在 `nodes` 中保留一项，使用服务端令牌。`nodes` 和 `machine-id` 互斥。生产接入需要 HTTPS。支持 HTTP 条件拉取、WebSocket 通知或增量同步。REALITY、VLESS 额外解密、XHTTP、mKCP、Shadowsocks 插件与自定义出口的字段见[协议说明](docs/protocols.md)。
 
 默认从 `state.path` 加载加密的节点配置和用户记录，再在后台联系面板。连接失败时沿用上次确认的授权，`sync.max-stale` 默认为 `0s`，表示不设离线时限。对停用时效有要求的节点可改为 `6h` 等正值。断网期间无法获知新撤销，恢复同步后按面板结果更新并关闭失效会话。内存索引和数据库按用户增量更新，未变化的用户记录不重写。此设置与 DNS 持久化相互独立。
 

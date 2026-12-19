@@ -13,13 +13,14 @@ import (
 
 	"mio/adapter/identifier"
 	"mio/config"
+	"mio/protocol"
 	"mio/userindex"
 )
 
 type User struct {
-	Account  account
-	Password string
-	Limit    int
+	Account account
+	Auth    protocol.Credential
+	Limit   int
 }
 
 func (u User) Config() config.User {
@@ -35,7 +36,53 @@ func (s *Snapshot) User(id int64) User            { return s.users.Get(id) }
 func (s *Snapshot) Users() iter.Seq2[int64, User] { return s.users.All() }
 func (s *Snapshot) Len() int                      { return s.users.Len() }
 func (s *Snapshot) Limited() int                  { return s.limited }
-func (s *Snapshot) Pending() bool                 { return s.recent.Len() > 0 }
+
+type userChange struct {
+	Until           int64
+	RemovedRevision int64
+}
+
+func (s *Snapshot) Pending() bool {
+	for _, change := range s.recent.All() {
+		if change.Until != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Snapshot) limitChanges(maxUsers int, now int64) error {
+	if s.recent.Len() <= 2*maxUsers {
+		return nil
+	}
+	pending := s.recent.Edit()
+	removed := s.removed.Edit()
+	for id, change := range s.recent.All() {
+		if change.Until <= now {
+			if change.RemovedRevision > 1 {
+				removed.Set(id, change.RemovedRevision)
+			} else if change.RemovedRevision == 1 {
+				s.RequireFullAdd = true
+			}
+			pending.Set(id, userChange{})
+		}
+	}
+	s.recent = pending.Finish()
+	s.removed = removed.Finish()
+	if s.recent.Len() > 2*maxUsers {
+		return errors.New("excessive user changes")
+	}
+	return nil
+}
+
+func credentialProtocol(in *config.Inbound) string {
+	if in.Protocol == "shadowsocks" {
+		if name, _ := protocol.SS2022Method(in.Method); name != "" {
+			return name
+		}
+	}
+	return in.Protocol
+}
 
 func (s *Snapshot) Changes(prev *Snapshot, fn func(int64, User, User) error) error {
 	return s.users.Diff(prev.users, fn)
@@ -43,19 +90,21 @@ func (s *Snapshot) Changes(prev *Snapshot, fn func(int64, User, User) error) err
 
 type changes struct {
 	users            userindex.Editor[int64, User]
-	passwords        userindex.Editor[int64, string]
-	recent           userindex.Editor[int64, int64]
+	credentials      userindex.Editor[int64, protocol.Credential]
+	recent           userindex.Editor[int64, userChange]
+	removed          userindex.Editor[int64, int64]
 	devices, limited int
 }
 
 func (s *Snapshot) edit() changes {
-	return changes{users: s.users.Edit(), passwords: s.Credentials.Indexed.Edit(), recent: s.recent.Edit(), devices: s.devices, limited: s.limited}
+	return changes{users: s.users.Edit(), credentials: s.Credentials.Indexed.Edit(), recent: s.recent.Edit(), removed: s.removed.Edit(), devices: s.devices, limited: s.limited}
 }
 
 func (e *changes) finish(s *Snapshot) {
 	s.users = e.users.Finish()
-	s.Credentials.Indexed = e.passwords.Finish()
+	s.Credentials.Indexed = e.credentials.Finish()
 	s.recent = e.recent.Finish()
+	s.removed = e.removed.Finish()
 	s.devices, s.limited = e.devices, e.limited
 }
 
@@ -77,31 +126,48 @@ func (e *changes) set(id int64, u User) {
 		e.limited++
 	}
 	e.users.Set(id, u)
-	e.passwords.Set(id, u.Password)
+	e.credentials.Set(id, u.Auth)
 }
 
 func (c *Client) convert(in *config.Inbound, a account) (User, error) {
 	if a.ID <= 0 || a.Speed < 0 || a.Devices < 0 {
 		return User{}, errors.New("invalid panel user")
 	}
-	if _, err := identifier.Normalize(a.UUID); err != nil {
-		return User{}, errors.New("invalid panel user UUID")
+	if a.Revision < 1 {
+		return User{}, errors.New("missing panel credential revision")
 	}
-	u := User{Account: a, Password: a.UUID}
+	v := a.Credential
+	if in.Protocol == "shadowsocks" && strings.HasPrefix(in.Method, "2022-") {
+		_, size := protocol.SS2022Method(in.Method)
+		raw, err := base64.StdEncoding.Strict().DecodeString(v.Key)
+		if size == 0 || err != nil || len(raw) != size || base64.StdEncoding.EncodeToString(raw) != v.Key || v.Password != "" {
+			return User{}, errors.New("invalid SS2022 user key")
+		}
+		v.Password = v.Key
+	} else if v.Key != "" {
+		return User{}, errors.New("unexpected panel key")
+	}
+	var fields config.User
+	fields.Inline.UUID, fields.Inline.PSK = v.UUID, v.PSK
+	fields.Inline.Username, fields.Inline.Password = v.Username, v.Password
+	key, secret, err := fields.Credentials(in.Protocol, in.Authentication)
+	if err != nil {
+		return User{}, errors.New("invalid panel credential")
+	}
+	if v.UUID != "" {
+		if _, err := identifier.Normalize(v.UUID); err != nil {
+			return User{}, errors.New("invalid protocol UUID")
+		}
+	}
+	u := User{Account: a, Auth: protocol.Credential{Key: key.Value, Secret: secret.Value}}
 	if Enabled(c.Panel.DeviceLimit) {
 		u.Limit = a.Devices
 	}
-	if in.Protocol == "shadowsocks" && strings.HasPrefix(in.Method, "2022-") {
-		length := 32
-		if in.Method == "2022-blake3-aes-128-gcm" {
-			length = 16
-		}
-		if len(a.UUID) < length {
-			return User{}, errors.New("short Shadowsocks credential")
-		}
-		u.Password = base64.StdEncoding.EncodeToString([]byte(a.UUID[:length]))
-	}
 	return u, nil
+}
+
+func (a account) conflicts(old account) bool {
+	return a.Revision < old.Revision || a.Revision == old.Revision && a.Credential != old.Credential
 }
 
 func (c *Client) reconcile(out, prev *Snapshot, list []account, maxUsers int) error {
@@ -110,13 +176,20 @@ func (c *Client) reconcile(out, prev *Snapshot, list []account, maxUsers int) er
 
 func reconcileList[T any](c *Client, out, prev *Snapshot, list []T, maxUsers int, read func(T) account) error {
 	e := out.edit()
+	sameProtocol := prev != nil && credentialProtocol(&prev.Inbound) == credentialProtocol(&out.Inbound)
 	now := time.Now().UnixNano()
-	for id, until := range out.recent.All() {
-		if until <= now {
-			e.recent.Set(id, 0)
+	if !sameProtocol {
+		out.RequireFullAdd = false
+		e.removed = userindex.Index[int64, int64]{}.Edit()
+	}
+	for id, change := range out.recent.All() {
+		if !sameProtocol {
+			e.recent.Set(id, userChange{})
+		} else if change.Until != 0 && change.Until <= now {
+			change.Until = 0
+			e.recent.Set(id, change)
 		}
 	}
-	sameMethod := prev != nil && prev.Inbound.Method == out.Inbound.Method && prev.Inbound.Protocol == out.Inbound.Protocol
 	slices.SortFunc(list, func(a, b T) int { return cmp.Compare(read(a).ID, read(b).ID) })
 	matched := 0
 	for i, item := range list {
@@ -128,13 +201,21 @@ func reconcileList[T any](c *Client, out, prev *Snapshot, list []T, maxUsers int
 		if old.Account.ID != 0 {
 			matched++
 		}
-		if e.recent.Get(a.ID) > 0 {
-			if old.Account.ID == 0 {
+		change := e.recent.Get(a.ID)
+		if old.Account.ID == 0 {
+			floor := max(change.RemovedRevision, e.removed.Get(a.ID))
+			if a.Revision < floor || change.Until != 0 && a.Revision == floor {
 				continue
 			}
+			e.recent.Set(a.ID, userChange{})
+			e.removed.Set(a.ID, 0)
+		} else if change.Until != 0 && a.Revision > 0 && a.Revision < old.Account.Revision {
 			a = old.Account
 		}
-		if sameMethod && old.Account == a {
+		if sameProtocol && old.Account.ID != 0 && a.conflicts(old.Account) {
+			return errors.New("stale credential revision")
+		}
+		if sameProtocol && old.Account == a {
 			continue
 		}
 		u, err := c.convert(&out.Inbound, a)
@@ -149,14 +230,9 @@ func reconcileList[T any](c *Client, out, prev *Snapshot, list []T, maxUsers int
 			if ok {
 				continue
 			}
-			if e.recent.Get(id) == 0 {
-				e.set(id, User{})
-			} else if !sameMethod {
-				u, err := c.convert(&out.Inbound, old.Account)
-				if err != nil {
-					return err
-				}
-				e.set(id, u)
+			e.set(id, User{})
+			if sameProtocol {
+				e.recent.Set(id, userChange{RemovedRevision: old.Account.Revision})
 			}
 		}
 	}
@@ -164,7 +240,7 @@ func reconcileList[T any](c *Client, out, prev *Snapshot, list []T, maxUsers int
 	if out.Len() > maxUsers {
 		return errors.New("user limit after delta")
 	}
-	return nil
+	return out.limitChanges(maxUsers, now)
 }
 
 func (c *Client) Delta(event Event, base *Snapshot, maxUsers int) (*Snapshot, error) {
@@ -172,10 +248,11 @@ func (c *Client) Delta(event Event, base *Snapshot, maxUsers int) (*Snapshot, er
 		return nil, errors.New("missing delta baseline")
 	}
 	var data struct {
-		Action string
-		Users  []account
+		CredentialProtocol string `json:"credential_protocol"`
+		Action             string
+		Users              []account
 	}
-	if json.Unmarshal(event.Data, &data) != nil || len(data.Users) == 0 || len(data.Users) > maxUsers || data.Action != "add" && data.Action != "remove" {
+	if json.Unmarshal(event.Data, &data) != nil || data.CredentialProtocol != credentialProtocol(&base.Inbound) || len(data.Users) == 0 || len(data.Users) > maxUsers || data.Action != "add" && data.Action != "remove" {
 		return nil, errors.New("invalid user delta")
 	}
 	e := base.edit()
@@ -188,15 +265,31 @@ func (c *Client) Delta(event Event, base *Snapshot, maxUsers int) (*Snapshot, er
 		}
 		seen[a.ID] = true
 		var u User
+		previous := base.User(a.ID).Account
+		last := base.recent.Get(a.ID)
+		floor := max(last.RemovedRevision, base.removed.Get(a.ID))
+		change := userChange{Until: until}
 		if data.Action == "add" {
+			if previous.ID != 0 && a.conflicts(previous) {
+				return nil, errors.New("stale user delta")
+			}
+			if previous.ID == 0 && (floor > 0 || base.RequireFullAdd) {
+				return nil, errors.New("user delta requires a full sync")
+			}
 			var err error
 			u, err = c.convert(&base.Inbound, a)
 			if err != nil {
 				return nil, err
 			}
+		} else {
+			if a.Revision < 1 || a.Revision < max(previous.Revision, floor) {
+				return nil, errors.New("missing or stale user removal revision")
+			}
+			change.RemovedRevision = a.Revision
 		}
 		e.set(a.ID, u)
-		e.recent.Set(a.ID, until)
+		e.recent.Set(a.ID, change)
+		e.removed.Set(a.ID, 0)
 	}
 	out := *base
 	out.usersTag = ""
@@ -204,17 +297,8 @@ func (c *Client) Delta(event Event, base *Snapshot, maxUsers int) (*Snapshot, er
 	if out.Len() > maxUsers {
 		return nil, errors.New("too many users in delta")
 	}
-	if out.recent.Len() > 2*maxUsers {
-		pending := out.recent.Edit()
-		for id, expiry := range out.recent.All() {
-			if expiry <= now.UnixNano() {
-				pending.Set(id, 0)
-			}
-		}
-		out.recent = pending.Finish()
-		if out.recent.Len() > 2*maxUsers {
-			return nil, errors.New("excessive user changes")
-		}
+	if err := out.limitChanges(maxUsers, now.UnixNano()); err != nil {
+		return nil, err
 	}
 	return &out, nil
 }

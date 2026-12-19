@@ -291,19 +291,22 @@ type Inbound struct {
 	Obfs           string
 	Authentication string
 	Method         string
+	ServerKey      string `json:"-"`
 	ServerKeyFile  string
 	Users          []User
 }
 
 type User struct {
-	UserKey        string `yaml:"userkey-file"`
-	Password       string `yaml:"password-file"`
-	MaxUDP         int    `yaml:"-"`
-	ID             int64  `yaml:"id"`
-	UUID           string `yaml:"uuid-file"`
-	PSK            string `yaml:"psk-file"`
-	Key            string `yaml:"key-file"`
-	MaxConnections int    `yaml:"-"`
+	Inline         userSecrets `yaml:",inline" json:"-"`
+	UserKey        string      `yaml:"userkey-file"`
+	Username       string      `yaml:"username-file"`
+	Password       string      `yaml:"password-file"`
+	MaxUDP         int         `yaml:"-"`
+	ID             int64       `yaml:"-"`
+	UUID           string      `yaml:"uuid-file"`
+	PSK            string      `yaml:"psk-file"`
+	Key            string      `yaml:"key-file"`
+	MaxConnections int         `yaml:"-"`
 	Rate           struct {
 		Upload   string `yaml:"upload"`
 		Download string `yaml:"download"`
@@ -524,7 +527,7 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Config, err
 		}
 	}
 	names := map[string]bool{}
-	addresses := map[netip.AddrPort]bool{}
+	addresses := map[string]bool{}
 	sockets := map[string]bool{}
 	socket := func(name, protocol string, path *string) error {
 		if *path == "" {
@@ -568,11 +571,10 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Config, err
 		if in.Listen == "" && in.ListenUnix != "" {
 			in.Listen, in.Unix = in.ListenUnix, true
 		} else {
-			addr, err := netip.ParseAddrPort(in.Listen)
-			if err != nil || addresses[addr] {
-				return c, fmt.Errorf("inbounds[%d].listen: invalid or duplicate listen address", i)
+			if addresses[in.Listen] {
+				return c, fmt.Errorf("inbounds[%d].listen: duplicate listen address", i)
 			}
-			addresses[addr] = true
+			addresses[in.Listen] = true
 		}
 		if relativePlugins && in.Plugin != nil {
 			resolve(&in.Plugin.Path)
@@ -593,9 +595,15 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Config, err
 		for j := range in.Users {
 			u := &in.Users[j]
 			if u.ID <= 0 || ids[u.ID] {
+				if options.Users == nil {
+					return c, fmt.Errorf("inbounds[%d].id: expected a positive user ID", i)
+				}
 				return c, fmt.Errorf("inbounds[%d].users[%d].id: invalid or duplicate user %d", i, j, u.ID)
 			}
 			if err := u.validate(in.Protocol, in.Authentication); err != nil {
+				if options.Users == nil {
+					return c, fmt.Errorf("inbounds[%d].%w", i, err)
+				}
 				return c, fmt.Errorf("inbounds[%d].users[%d].%w", i, j, err)
 			}
 			ids[u.ID] = true
@@ -603,6 +611,7 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Config, err
 			resolve(&u.Key)
 			resolve(&u.PSK)
 			resolve(&u.UserKey)
+			resolve(&u.Username)
 			resolve(&u.Password)
 		}
 		if in.TLS != nil {

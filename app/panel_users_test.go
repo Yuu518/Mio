@@ -34,7 +34,7 @@ func TestPanelDeviceSlots(t *testing.T) {
 			check(t, err)
 			snap.Credentials.ServerKey = string(key)
 		}
-		event := xboard.Event{ID: id, Data: []byte(fmt.Sprintf(`{"action":"add","users":[{"id":7,"uuid":"%s","device_limit":1}]}`, testUUID))}
+		event := xboard.Event{ID: id, Data: []byte(fmt.Sprintf(`{"credential_protocol":"%s","action":"add","users":[{"id":7,"revision":1,"credential":%s,"device_limit":1}]}`, panelCredentialProtocol(in.Protocol), panelCredential(in.Protocol, testUUID)))}
 		c := new(xboard.Client)
 		c.Panel.Name = panel
 		next, err := c.Delta(event, snap, 20)
@@ -92,7 +92,7 @@ func TestSharedRateRebinding(t *testing.T) {
 		if n := s.current.Load().nodes[in.Listen]; n != nil {
 			snap = n.panel
 		}
-		event := xboard.Event{ID: id, Data: []byte(fmt.Sprintf(`{"action":"add","users":[{"id":1,"uuid":"%s","speed_limit":%d}]}`, testUUID, speed))}
+		event := xboard.Event{ID: id, Data: []byte(fmt.Sprintf(`{"credential_protocol":"snell","action":"add","users":[{"id":1,"revision":1,"credential":{"psk":"%s"},"speed_limit":%d}]}`, testUUID, speed))}
 		next, err := c.Delta(event, snap, 20)
 		check(t, err)
 		check(t, s.publish(c, in.Name, next, time.Time{}))
@@ -134,7 +134,12 @@ func TestIncrementalPanelSessions(t *testing.T) {
 	snap := &xboard.Snapshot{Member: xboard.Member{ID: 7, Type: "snell"}, Inbound: in}
 	patch := func(action string, id int64, key string, speed int, valid bool) *node {
 		t.Helper()
-		event := xboard.Event{ID: 7, Data: []byte(fmt.Sprintf(`{"action":"%s","users":[{"id":%d,"uuid":"%s","speed_limit":%d,"device_limit":2}]}`, action, id, key, speed))}
+		revision := snap.User(id).Account.Revision + 1
+		entry := fmt.Sprintf(`{"id":%d,"revision":%d}`, id, revision)
+		if action == "add" {
+			entry = fmt.Sprintf(`{"id":%d,"revision":%d,"credential":{"psk":"%s"},"speed_limit":%d,"device_limit":2}`, id, revision, key, speed)
+		}
+		event := xboard.Event{ID: 7, Data: []byte(fmt.Sprintf(`{"credential_protocol":"snell","action":"%s","users":[%s]}`, action, entry))}
 		next, err := c.Delta(event, snap, 20)
 		check(t, err)
 		before := s.current.Load()
@@ -205,7 +210,7 @@ func TestPanelKeyChange(t *testing.T) {
 			check(t, err)
 			var current *node
 			add := func(id int, key string, allowed bool) *node {
-				evt := xboard.Event{ID: 7, Data: []byte(fmt.Sprintf(`{"action":"add","users":[{"id":%d,"uuid":"%s"}]}`, id, key))}
+				evt := xboard.Event{ID: 7, Data: []byte(fmt.Sprintf(`{"credential_protocol":"%s","action":"add","users":[{"id":%d,"revision":%d,"credential":%s}]}`, kind, id, snap.User(int64(id)).Account.Revision+1, panelCredential(kind, key)))}
 				next, err := c.Delta(evt, snap, 20)
 				check(t, err)
 				n, err := makeNode(in, next.Credentials, current, adapter, next)

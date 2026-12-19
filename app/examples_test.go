@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -73,13 +74,13 @@ func TestAllLocalExamples(t *testing.T) {
 			if u.Key != "" {
 				save(u.Key, base64.StdEncoding.EncodeToString([]byte("abcdef0123456789")))
 			}
-			for _, file := range []string{u.UserKey, u.PSK, u.UUID, u.Password} {
+			for _, file := range []string{u.UserKey, u.PSK, u.UUID, u.Username, u.Password} {
 				if file != "" {
 					value := testUUID
 					if u.ID == 1002 {
 						value = "9999d55e-43d7-4017-9a63-8c9a919089c0"
 					}
-					if u.UserKey != "" || u.PSK != "" {
+					if file != u.UUID {
 						value = "demo-" + filepath.Base(file)
 					}
 					save(file, value)
@@ -91,6 +92,47 @@ func TestAllLocalExamples(t *testing.T) {
 		t.Fatalf("sample covered %d protocols", len(protocols))
 	}
 	check(t, Check(cfg, builtin.Lookup))
+}
+
+func TestInlineInboundCredentials(t *testing.T) {
+	seed, _ := fixture(t, "vless")
+	dir := filepath.Dir(seed.Inbounds[0].Users[0].UUID)
+	const tls = ", certificate: cert, private-key: key"
+	const password = "sensitive-password"
+	const uuid = testUUID
+	for _, tc := range []struct{ kind, fields, key, secret string }{
+		{"snell", "version: 6, psk: " + password, password, ""},
+		{"shadowsocks", "cipher: aes-128-gcm, password: " + password, password, ""},
+		{"vless", "uuid: " + uuid + tls, uuid, ""},
+		{"vmess", "uuid: " + uuid, uuid, ""},
+		{"trojan", "password: " + password + tls, password, ""},
+		{"hysteria2", "password: " + password + tls, password, ""},
+		{"tuic", "version: 5, uuid: " + uuid + ", password: " + password + tls, uuid, password},
+		{"anytls", "password: " + password + tls, password, ""},
+		{"mieru", "username: demo, password: " + password, "demo", password},
+		{"socks", "username: demo, password-file: user", "demo", uuid},
+		{"http", "username: demo, password: " + password, "demo", password},
+		{"naive", "username: demo, password: " + password + tls, "demo", password},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			raw := "inbounds: [{name: test, type: " + tc.kind + ", listen: '::', port: 8388, id: 7, " + tc.fields + "}]"
+			c, err := config.Decode([]byte(raw), dir)
+			check(t, err)
+			check(t, Check(c, builtin.Lookup))
+			adapter, err := builtin.Lookup(tc.kind)
+			check(t, err)
+			cred, err := adapter.Read(c.Inbounds[0])
+			check(t, err)
+			if entry := cred.Entry(7); entry.Key != tc.key || entry.Secret != tc.secret {
+				t.Fatal("unexpected credentials")
+			}
+			data, err := json.Marshal(c.Inbounds)
+			check(t, err)
+			if bytes.Contains(data, []byte(password)) || bytes.Contains(data, []byte(uuid)) {
+				t.Fatal("serialized inline credentials")
+			}
+		})
+	}
 }
 
 func TestUDPAdmissionAndReclamation(t *testing.T) {

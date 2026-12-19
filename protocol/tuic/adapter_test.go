@@ -39,7 +39,7 @@ func TestTUIC(t *testing.T) {
 	addr := pc.LocalAddr()
 	pc.Close()
 	in := config.Inbound{Protocol: "tuic", Version: 5, TLS: &config.TLS{}, Listen: addr.String()}
-	service, err := (Adapter{}).New(in, protocol.Credentials{Users: map[int64]string{7: key}}, protocol.Handle{})
+	service, err := (Adapter{}).New(in, protocol.Credentials{Users: map[int64]protocol.Credential{7: {Key: key, Secret: "tuic-password"}}}, protocol.Handle{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestTUIC(t *testing.T) {
 	var uuid [16]byte
 	hex.Decode(uuid[:], []byte(strings.ReplaceAll(key, "-", "")))
 	tc := &tlsConfig{cfg: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", NextProtos: []string{"h3"}}}
-	cli, err := tuic.NewClient(tuic.ClientOptions{Context: t.Context(), Dialer: N.SystemDialer, ServerAddress: M.SocksaddrFromNet(addr), TLSConfig: tc, UUID: uuid, Password: key, Heartbeat: time.Second})
+	cli, err := tuic.NewClient(tuic.ClientOptions{Context: t.Context(), Dialer: N.SystemDialer, ServerAddress: M.SocksaddrFromNet(addr), TLSConfig: tc, UUID: uuid, Password: "tuic-password", Heartbeat: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

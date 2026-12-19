@@ -45,7 +45,7 @@ func TestWorkingDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data := []byte("inbounds: [{name: demo, protocol: snell, settings: {version: 6, auth: per-user-psk}, listen: '127.0.0.1:0', users: [{id: 1, psk-file: secrets/user}]}]\n")
+	data := []byte("inbounds: [{name: demo, type: snell, version: 6, auth: per-user-psk, listen: '127.0.0.1', port: 8388, users: [{id: 1, psk-file: secrets/user}]}]\n")
 	for name, content := range map[string][]byte{"config.yaml": data, "conf/server.yaml": data, "secrets/user": []byte("test-local-key-123456")} {
 		if err := os.WriteFile(filepath.Join(work, name), content, 0600); err != nil {
 			t.Fatal(err)

@@ -14,6 +14,34 @@ import (
 	"mio/protocol/builtin"
 )
 
+func panelCredentialProtocol(kind string) string {
+	switch kind {
+	case "shadowsocks":
+		return "ss2022_aes128"
+	case "hysteria":
+		return "hysteria2"
+	default:
+		return kind
+	}
+}
+
+func panelCredential(kind, key string) string {
+	switch kind {
+	case "snell":
+		return fmt.Sprintf(`{"psk":"%s"}`, key)
+	case "shadowsocks":
+		return `{"key":"QUJDREVGR0hJSktMTU5PUA=="}`
+	case "vmess", "vless":
+		return fmt.Sprintf(`{"uuid":"%s"}`, key)
+	case "tuic":
+		return fmt.Sprintf(`{"uuid":"%s","password":"distinct-password"}`, key)
+	case "socks", "http", "mieru", "naive":
+		return fmt.Sprintf(`{"username":"user-%s","password":"%s"}`, key, key)
+	default:
+		return fmt.Sprintf(`{"password":"%s"}`, key)
+	}
+}
+
 func TestXBoardAdapterMatrix(t *testing.T) {
 	seed, _ := fixture(t, "vless")
 	token := filepath.Join(filepath.Dir(seed.Inbounds[0].Users[0].UUID), "token")
@@ -36,7 +64,7 @@ func TestXBoardAdapterMatrix(t *testing.T) {
 				case "/api/v2/server/config":
 					fmt.Fprintf(w, `{"node_config":{"protocol":"%s","listen_ip":"::","server_port":9443,%s},"capabilities":{"report_ack":true,"report_parts":true}}`, kind, extra)
 				case "/api/v2/server/user":
-					fmt.Fprintf(w, `{"users":[{"id":7,"uuid":"%s","speed_limit":10,"device_limit":0}]}`, testUUID)
+					fmt.Fprintf(w, `{"credential_protocol":"%s","users":[{"id":7,"revision":1,"credential":%s,"speed_limit":10,"device_limit":0}]}`, panelCredentialProtocol(kind), panelCredential(kind, testUUID))
 				default:
 					http.NotFound(w, r)
 				}

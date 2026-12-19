@@ -8,11 +8,12 @@ import (
 
 func (c *Client) tidalab(ctx context.Context, m Member, prev *Snapshot, maxUsers int) (*Snapshot, error) {
 	type item struct {
-		ID     int64  `json:"id"`
-		Port   uint16 `json:"port"`
-		Cipher string `json:"cipher"`
-		Secret string `json:"secret"`
-		Trojan struct {
+		ID       int64  `json:"id"`
+		Revision int64  `json:"revision"`
+		Port     uint16 `json:"port"`
+		Cipher   string `json:"cipher"`
+		Secret   string `json:"secret"`
+		Trojan   struct {
 			Password string `json:"password"`
 		} `json:"trojan_user"`
 	}
@@ -44,12 +45,16 @@ func (c *Client) tidalab(ctx context.Context, m Member, prev *Snapshot, maxUsers
 	if reply.Data == nil || len(reply.Data) > maxUsers {
 		return nil, errors.New("invalid Tidalab users")
 	}
-	out := &Snapshot{Member: m, usersTag: tag}
+	out := &Snapshot{Member: m}
 	if prev != nil && prev.Member == m {
-		out.users, out.Credentials, out.limited, out.devices = prev.users, prev.Credentials, prev.limited, prev.devices
+		*out = *prev
 	}
+	out.usersTag = tag
 	if len(reply.Data) == 0 {
-		return &Snapshot{Member: m, usersTag: tag}, nil
+		if err := c.reconcile(out, prev, nil, maxUsers); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	if m.Type == "shadowsocks" {
 		n.Port = reply.Data[0].Port
@@ -72,7 +77,7 @@ func (c *Client) tidalab(ctx context.Context, m Member, prev *Snapshot, maxUsers
 		if m.Type == "shadowsocks" {
 			key = u.Secret
 		}
-		return account{ID: u.ID, UUID: key}
+		return account{ID: u.ID, Credential: credential{Password: key}, Revision: u.Revision}
 	}); err != nil {
 		return nil, err
 	}

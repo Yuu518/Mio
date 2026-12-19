@@ -20,7 +20,7 @@ import (
 type Adapter struct{}
 
 func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
-	return protocol.ReadUsers(in, func(u config.User) string { return u.Password })
+	return protocol.ReadUsers(in)
 }
 func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle) (*protocol.Server, error) {
 	if in.TLS == nil && in.Reality == nil || c.ServerKey != "" {
@@ -30,8 +30,8 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 	if err != nil {
 		return nil, err
 	}
-	return protocol.Passwords(c, func(key string) string {
-		digest := sha256.Sum224([]byte(key))
+	return protocol.Passwords(c, func(key protocol.Credential) string {
+		digest := sha256.Sum224([]byte(key.Key))
 		return hex.EncodeToString(digest[:])
 	}, func(lookup func(string) int64) *protocol.Server {
 		return &protocol.Server{TCP: func(ctx context.Context, conn net.Conn) error {

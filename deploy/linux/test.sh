@@ -107,16 +107,18 @@ route:
       action: reject
 inbounds:
   - name: ss
-    protocol: shadowsocks
-    listen: '127.0.0.1:15361'
-    settings:
-      method: 2022-blake3-aes-128-gcm
-      server-key-file: secrets/server
+    type: shadowsocks
+    listen: '127.0.0.1'
+    port: 15361
+    cipher: 2022-blake3-aes-128-gcm
+    server-key-file: secrets/server
     users: [{id: 1, key-file: secrets/user}]
   - name: snell
-    protocol: snell
-    settings: {version: 6, auth: per-user-psk}
-    listen: '127.0.0.1:15362'
+    type: snell
+    version: 6
+    auth: per-user-psk
+    listen: '127.0.0.1'
+    port: 15362
     users: [{id: 1, psk-file: secrets/snell}]
 YAML
 if [[ $config == /opt/mio ]] && ! grep -Fq -- ' -state-dir ' "$initial/mio.service"; then

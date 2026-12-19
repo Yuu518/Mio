@@ -116,17 +116,16 @@ panels:
 
 inbounds:
   - name: local-vless
-    protocol: vless
+    type: vless
     enabled: true
-    listen: "127.0.0.1:9443"
-    target-networks: [tcp, udp]
+    listen: "127.0.0.1"
+    port: 9443
     transport:
       type: ws
       path: /proxy
       host: node.example.com
-    tls:
-      cert-file: tls/fullchain.pem
-      key-file: tls/privkey.pem
+    certificate: tls/fullchain.pem
+    private-key: tls/privkey.pem
     multiplex:
       enabled: true
       protocol: smux
@@ -148,13 +147,13 @@ inbounds:
         uuid-file: secrets/vless-1002
 
   - name: local-snell
-    protocol: snell
+    type: snell
     enabled: false
-    listen: "127.0.0.1:9444"
-    settings:
-      version: 6
-      mode: default
-      auth: per-user-psk
+    listen: "127.0.0.1"
+    port: 9444
+    version: 6
+    mode: default
+    auth: per-user-psk
     users:
       - id: 1101
         psk-file: secrets/snell-1101
@@ -162,35 +161,32 @@ inbounds:
         psk-file: secrets/snell-1102
 
   - name: local-ss2022
-    protocol: shadowsocks
+    type: shadowsocks
     enabled: false
-    listen: "127.0.0.1:9445"
-    target-networks: [tcp, udp]
-    settings:
-      method: 2022-blake3-aes-128-gcm
-      server-key-file: secrets/ss2022-server
+    listen: "127.0.0.1"
+    port: 9445
+    cipher: 2022-blake3-aes-128-gcm
+    server-key-file: secrets/ss2022-server
     users:
       - id: 1201
         key-file: secrets/ss2022-1201
 
   - name: local-hysteria2
-    protocol: hysteria2
+    type: hysteria2
     enabled: false
-    listen: "127.0.0.1:9446"
-    target-networks: [tcp, udp]
-    settings:
-      bandwidth:
-        upload: 100Mbps
-        download: 500Mbps
+    listen: "127.0.0.1"
+    port: 9446
+    bandwidth:
+      upload: 100Mbps
+      download: 500Mbps
     transport:
       type: quic
       max-streams: 128
       max-idle-timeout: 30s
       max-stream-receive-window: 4MiB
       max-connection-receive-window: 10MiB
-    tls:
-      cert-file: tls/fullchain.pem
-      key-file: tls/privkey.pem
+    certificate: tls/fullchain.pem
+    private-key: tls/privkey.pem
     obfs:
       type: salamander
       password-file: secrets/hysteria2-obfs
@@ -201,126 +197,131 @@ inbounds:
           max-udp-sessions: 32
 
   - name: local-tuic
-    protocol: tuic
+    type: tuic
     enabled: false
-    listen: "127.0.0.1:9447"
-    settings:
-      version: 5
-      heartbeat: 10s
-      auth-timeout: 3s
-      congestion-control: bbr
+    listen: "127.0.0.1"
+    port: 9447
+    version: 5
+    heartbeat: 10s
+    auth-timeout: 3s
+    congestion-control: bbr
     transport:
       type: quic
       max-streams: 128
       max-idle-timeout: 30s
-    tls:
-      cert-file: tls/fullchain.pem
-      key-file: tls/privkey.pem
-      alpn: [h3]
+    certificate: tls/fullchain.pem
+    private-key: tls/privkey.pem
+    alpn: [h3]
     users:
       - id: 1401
         uuid-file: secrets/tuic-1401
+        password-file: secrets/tuic-1401-password
 
   - name: local-trojan
-    protocol: trojan
+    type: trojan
     enabled: false
-    listen: "127.0.0.1:9448"
+    listen: "127.0.0.1"
+    port: 9448
     listen-unix: /run/mio/local-trojan.sock
     transport:
       type: tcp
-    tls:
-      cert-file: tls/fullchain.pem
-      key-file: tls/privkey.pem
+    certificate: tls/fullchain.pem
+    private-key: tls/privkey.pem
     users:
       - id: 1501
         password-file: secrets/trojan-1501
 
   - name: local-vmess
-    protocol: vmess
+    type: vmess
     enabled: false
-    listen: "127.0.0.1:9449"
+    listen: "127.0.0.1"
+    port: 9449
     transport:
       type: grpc
       service-name: mio
-    tls:
-      cert-file: tls/fullchain.pem
-      key-file: tls/privkey.pem
+    certificate: tls/fullchain.pem
+    private-key: tls/privkey.pem
     users:
       - id: 1601
         uuid-file: secrets/vmess-1601
 
   - name: local-anytls
-    protocol: anytls
+    type: anytls
     enabled: false
-    listen: "127.0.0.1:9450"
-    tls:
-      cert-file: tls/fullchain.pem
-      key-file: tls/privkey.pem
+    listen: "127.0.0.1"
+    port: 9450
+    certificate: tls/fullchain.pem
+    private-key: tls/privkey.pem
     users:
       - id: 1701
         password-file: secrets/anytls-1701
 
   - name: local-mieru
-    protocol: mieru
+    type: mieru
     enabled: false
-    listen: "127.0.0.1:9451"
+    listen: "127.0.0.1"
+    port: 9451
     transport:
       type: tcp
     users:
       - id: 1801
+        username-file: secrets/mieru-1801-username
         password-file: secrets/mieru-1801
 
   - name: local-socks
-    protocol: socks
+    type: socks
     enabled: false
-    listen: "127.0.0.1:1080"
+    listen: "127.0.0.1"
+    port: 1080
     users:
       - id: 1901
+        username-file: secrets/socks-1901-username
         password-file: secrets/socks-1901
 
   - name: local-http
-    protocol: http
+    type: http
     enabled: false
-    listen: "127.0.0.1:8080"
-    target-networks: [tcp]
+    listen: "127.0.0.1"
+    port: 8080
+    network: [tcp]
     users:
       - id: 2001
+        username-file: secrets/http-2001-username
         password-file: secrets/http-2001
 
   - name: local-naive
-    protocol: naive
+    type: naive
     enabled: false
-    listen: "127.0.0.1:9452"
-    target-networks: [tcp]
-    tls:
-      cert-file: tls/fullchain.pem
-      key-file: tls/privkey.pem
+    listen: "127.0.0.1"
+    port: 9452
+    network: [tcp]
+    certificate: tls/fullchain.pem
+    private-key: tls/privkey.pem
     users:
       - id: 2101
+        username-file: secrets/naive-2101-username
         password-file: secrets/naive-2101
 
   - name: snell-single
-    protocol: snell
+    type: snell
     enabled: false
-    listen: "127.0.0.1:9453"
-    settings:
-      version: 5
-      auth: single-psk
+    listen: "127.0.0.1"
+    port: 9453
+    version: 5
     obfs:
       type: http
-    users:
-      - id: 2201
-        psk-file: secrets/snell-2201
+    id: 2201
+    psk-file: secrets/snell-2201
 
   - name: snell-userkey
-    protocol: snell
+    type: snell
     enabled: false
-    listen: "127.0.0.1:9454"
-    settings:
-      version: 6
-      mode: unshaped
-      auth: userkey
-      shared-psk-file: secrets/snell-shared
+    listen: "127.0.0.1"
+    port: 9454
+    version: 6
+    mode: unshaped
+    auth: userkey
+    shared-psk-file: secrets/snell-shared
     users:
       - id: 2301
         userkey-file: secrets/snell-2301
@@ -328,11 +329,11 @@ inbounds:
         userkey-file: secrets/snell-2302
 
   - name: vless-reality
-    protocol: vless
+    type: vless
     enabled: false
-    listen: "127.0.0.1:9455"
-    settings:
-      flow: xtls-rprx-vision
+    listen: "127.0.0.1"
+    port: 9455
+    flow: xtls-rprx-vision
     transport:
       type: tcp
     reality:
@@ -343,6 +344,14 @@ inbounds:
     users:
       - id: 2401
         uuid-file: secrets/vless-2401
+
+  - name: ss2022-single
+    type: shadowsocks
+    enabled: false
+    listen: "::"
+    port: 8388
+    cipher: 2022-blake3-aes-128-gcm
+    key-file: secrets/ss2022-single
 
 dns:
   listener:

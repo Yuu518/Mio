@@ -75,11 +75,11 @@ func fixture(t testing.TB, kind string) (config.Config, *tls.Config) {
 		roots.AddCert(cert)
 		tc = &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
 		save("user", []byte(testUUID))
-		extra = "protocol: vless\n    tls: {cert-file: cert, key-file: key}"
+		extra = "type: vless\n    certificate: cert\n    private-key: key"
 		key = "uuid-file"
 	case "snell5", "snell6":
 		save("user", []byte(testPSK))
-		extra = "protocol: snell\n    settings: {version: " + kind[5:] + ", auth: per-user-psk}"
+		extra = "type: snell\n    version: " + kind[5:] + "\n    auth: per-user-psk"
 		key = "psk-file"
 	case "ss128", "ss256":
 		width := 16
@@ -88,7 +88,7 @@ func fixture(t testing.TB, kind string) (config.Config, *tls.Config) {
 		}
 		save("user", []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, width))))
 		save("server", []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, width))))
-		extra = "protocol: shadowsocks\n    settings: {method: 2022-blake3-aes-" + kind[2:] + "-gcm, server-key-file: server}"
+		extra = "type: shadowsocks\n    cipher: 2022-blake3-aes-" + kind[2:] + "-gcm\n    server-key-file: server"
 		key = "key-file"
 	}
 	cfg, err := config.Decode([]byte(fmt.Sprintf(`timeouts:
@@ -96,7 +96,8 @@ func fixture(t testing.TB, kind string) (config.Config, *tls.Config) {
   handshake: 1s
 inbounds:
   - name: test
-    listen: "127.0.0.1:0"
+    listen: "127.0.0.1"
+    port: 0
     %s
     users:
       - id: 7

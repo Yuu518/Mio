@@ -16,6 +16,7 @@ import (
 	"mio/accounting"
 	"mio/adapter/kv"
 	"mio/config"
+	"mio/protocol"
 	"mio/testutil"
 )
 
@@ -41,7 +42,7 @@ func TestLegacyAndDelta(t *testing.T) {
 		case "/api/v1/server/UniProxy/config":
 			fmt.Fprint(w, `{"protocol":"snell","listen_ip":"::","server_port":4000,"version":5,"multi_user_authentication":"psk"}`)
 		case "/api/v1/server/UniProxy/user":
-			fmt.Fprintf(w, `{"users":[{"id":2,"uuid":"%s"}]}`, uid)
+			fmt.Fprintf(w, `{"credential_protocol":"snell","users":[{"id":2,"revision":1,"credential":{"psk":"%s"}}]}`, uid)
 		case "/api/v1/server/UniProxy/push":
 			var body map[string][2]uint64
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body["2"] != [2]uint64{12, 16} {
@@ -61,13 +62,13 @@ func TestLegacyAndDelta(t *testing.T) {
 	}
 	defer c.Close()
 	snap, err := c.Fetch(t.Context(), Member{7, "snell"}, nil, 100)
-	if err != nil || snap.User(2).Password != uid {
+	if err != nil || snap.User(2).Auth.Key != uid {
 		t.Fatal(snap, err)
 	}
 	if err = c.LegacyTraffic(t.Context(), 7, accounting.Batch{Traffic: map[int64][2]uint64{2: {12, 16}}}); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := c.Delta(Event{ID: 7, Data: []byte(`{"action":"remove","users":[{"id":2}]}`)}, snap, 100)
+	changed, err := c.Delta(Event{ID: 7, Data: []byte(`{"credential_protocol":"snell","action":"remove","users":[{"id":2,"revision":1}]}`)}, snap, 100)
 	if err != nil || changed.Len() > 0 || snap.Len() != 1 {
 		t.Fatal(err)
 	}
@@ -76,14 +77,16 @@ func TestLegacyAndDelta(t *testing.T) {
 		t.Fatal("stale user list undid revocation", err)
 	}
 	expired := stale.recent.Edit()
-	expired.Set(2, time.Now().Add(-time.Second).UnixNano())
+	change := stale.recent.Get(2)
+	change.Until = time.Now().Add(-time.Second).UnixNano()
+	expired.Set(2, change)
 	stale.recent = expired.Finish()
 	restored, err := c.Fetch(t.Context(), Member{7, "snell"}, stale, 100)
-	if err != nil || restored.User(2).Password != uid {
+	if err != nil || restored.User(2).Auth.Key != uid {
 		t.Fatal("re-authorization failed", err)
 	}
-	changed, err = c.Delta(Event{ID: 7, Data: []byte(fmt.Sprintf(`{"action":"add","users":[{"id":5,"uuid":"%s","device_limit":3}]}`, uid))}, changed, 100)
-	if err != nil || changed.User(5).Password != uid || changed.User(5).Limit != 3 {
+	changed, err = c.Delta(Event{ID: 7, Data: []byte(fmt.Sprintf(`{"credential_protocol":"snell","action":"add","users":[{"id":5,"revision":1,"credential":{"psk":"%s"},"device_limit":3}]}`, uid))}, changed, 100)
+	if err != nil || changed.User(5).Auth.Key != uid || changed.User(5).Limit != 3 {
 		t.Fatal(err)
 	}
 }
@@ -98,7 +101,7 @@ func TestMachineBatchAndRoutes(t *testing.T) {
 		case "/api/v2/server/config":
 			fmt.Fprint(w, `{"node_config":{"listen_ip":"::","protocol":"hysteria","version":2,"server_port":4000,"obfs":"salamander","obfs-password":"sample-obfs","up_mbps":8,"down_mbps":10,"routes":[{"match":["*.deny.example"],"action":"block"},{"match":["dns.example"],"action":"dns","action_value":"1.1.1.1"}]},"capabilities":{"report_parts":true,"report_ack":true}}`)
 		case "/api/v2/server/user":
-			fmt.Fprintf(w, `{"users":[{"id":4,"uuid":"%s"}]}`, uid)
+			fmt.Fprintf(w, `{"credential_protocol":"hysteria2","users":[{"id":4,"revision":1,"credential":{"password":"%s"}}]}`, uid)
 		case "/api/v2/server/machine/report":
 			var data struct{ Nodes map[int64]Payload }
 			if json.NewDecoder(r.Body).Decode(&data) != nil {
@@ -196,7 +199,7 @@ func TestEncryptedSnapshot(t *testing.T) {
 	}
 	snap := &Snapshot{Member: Member{7, "snell"}}
 	batch := snap.edit()
-	batch.set(1, User{Account: account{ID: 1, UUID: uid}, Password: uid})
+	batch.set(1, User{Account: account{ID: 1, Credential: credential{PSK: uid}, Revision: 1}, Auth: protocol.Credential{Key: uid}})
 	batch.finish(snap)
 	if err = a.Save(map[int64]Saved{7: {snap, time.Now().Add(-2 * time.Minute)}}); err != nil {
 		t.Fatal(err)
@@ -211,7 +214,7 @@ func TestEncryptedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := a.Load(time.Hour)
-	if err != nil || items[7].Snapshot.User(1).Password != uid {
+	if err != nil || items[7].Snapshot.User(1).Auth.Key != uid {
 		t.Fatal(err)
 	}
 	if items, err = a.Load(time.Minute); err != nil || len(items) != 0 {
@@ -239,9 +242,9 @@ func TestTidalab(t *testing.T) {
 				fmt.Fprint(w, `{"local_addr":"0.0.0.0","local_port":4000}`)
 			case "user":
 				if kind == "trojan" {
-					fmt.Fprintf(w, `{"data":[{"id":10,"trojan_user":{"password":"%s"}}]}`, uid)
+					fmt.Fprintf(w, `{"data":[{"id":10,"revision":1,"trojan_user":{"password":"%s"}}]}`, uid)
 				} else {
-					fmt.Fprintf(w, `{"data":[{"id":10,"port":4000,"cipher":"aes-128-gcm","secret":"%s"}]}`, uid)
+					fmt.Fprintf(w, `{"data":[{"id":10,"revision":1,"port":4000,"cipher":"aes-128-gcm","secret":"%s"}]}`, uid)
 				}
 			case "submit":
 				fmt.Fprint(w, `{"ret":1}`)
@@ -255,7 +258,7 @@ func TestTidalab(t *testing.T) {
 			t.Fatal(err)
 		}
 		snap, err := c.Fetch(t.Context(), Member{7, kind}, nil, 100)
-		if err != nil || snap.User(10).Password != uid || snap.Inbound.Listen != "0.0.0.0:4000" {
+		if err != nil || snap.User(10).Auth.Key != uid || snap.Inbound.Listen != "0.0.0.0:4000" {
 			t.Fatal(err)
 		}
 		if err := c.LegacyTraffic(context.Background(), 7, accounting.Batch{Traffic: map[int64][2]uint64{10: {1, 1}}}); err != nil {

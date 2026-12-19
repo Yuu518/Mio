@@ -30,7 +30,7 @@ func (in Inbound) Validate() error {
 		return err
 	}
 	if in.Flow != "" && (in.Protocol != "vless" || in.Transport != "" && in.Transport != "tcp") {
-		return errors.New("settings.flow: requires VLESS TCP")
+		return errors.New("flow: requires VLESS TCP")
 	}
 	if in.Protocol != "snell" && (in.PSK != "" || in.UserID != 0) {
 		return errors.New("unexpected Snell credentials")
@@ -54,7 +54,7 @@ func (in Inbound) Validate() error {
 	}
 	for i, n := range in.Network {
 		if n != "tcp" && n != "udp" || slices.Contains(in.Network[:i], n) {
-			return errors.New("target-networks: expected distinct tcp or udp entries")
+			return errors.New("network: expected distinct tcp or udp entries")
 		}
 	}
 	return nil

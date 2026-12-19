@@ -15,7 +15,7 @@ import (
 type Adapter struct{}
 
 func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
-	c, err := protocol.ReadUsers(in, func(u config.User) string { return u.Password })
+	c, err := protocol.ReadUsers(in)
 	if err == nil && in.ObfsPassword != "" {
 		c.Obfs, err = protocol.ReadSecret(in.ObfsPassword)
 	}
@@ -47,7 +47,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, _ protocol.Handle)
 	}
 	obfsKey := c.Obfs
 	in.Users = nil
-	return protocol.Passwords(c, func(key string) string { return key }, func(auth func(string) int64) *protocol.Server {
+	return protocol.Passwords(c, func(key protocol.Credential) string { return key.Key }, func(auth func(string) int64) *protocol.Server {
 		return &protocol.Server{Authenticate: auth, Listen: func(conn net.PacketConn, h protocol.Host) (protocol.Listener, error) {
 			conn = wrapSocket(conn)
 			if obfsKey != "" {

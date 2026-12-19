@@ -26,7 +26,11 @@ func TestProxyOutbounds(t *testing.T) {
 			case "http", "socks", "trojan":
 				in.Users[0].Password = in.Users[0].UUID
 				in.Users[0].UUID = ""
-				p.Username = testUUID
+				if kind != "trojan" {
+					p.Username = "local-user"
+					in.Users[0].Username = in.Users[0].Password + ".username"
+					check(t, os.WriteFile(in.Users[0].Username, []byte(p.Username), 0600))
+				}
 			case "shadowsocks":
 				cfg, _ = fixture(t, "ss128")
 				in = &cfg.Inbounds[0]
@@ -50,7 +54,7 @@ func TestProxyOutbounds(t *testing.T) {
 				p.ServerName = "127.0.0.1"
 			}
 			local, _ := fixture(t, "snell6")
-			snap := &xboard.Snapshot{Inbound: local.Inbounds[0], Credentials: protocol.Credentials{Users: map[int64]string{7: testPSK}}, Outbounds: []config.Outbound{{Name: "remote", Type: kind, Proxy: p}}, Rules: []config.Rule{{Outbound: "remote"}}}
+			snap := &xboard.Snapshot{Inbound: local.Inbounds[0], Credentials: protocol.Credentials{Users: map[int64]protocol.Credential{7: {Key: testPSK}}}, Outbounds: []config.Outbound{{Name: "remote", Type: kind, Proxy: p}}, Rules: []config.Rule{{Outbound: "remote"}}}
 			local.Inbounds = nil
 			s, err := Start(local, builtin.Lookup)
 			check(t, err)

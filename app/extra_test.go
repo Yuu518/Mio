@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,12 @@ func TestAdditionalProtocols(t *testing.T) {
 				ln.Close()
 				in.TLS = nil
 			}
+			const username = "independent-user"
+			switch in.Protocol {
+			case "socks", "http", "naive", "mieru":
+				in.Users[0].Username = in.Users[0].Password + ".username"
+				check(t, os.WriteFile(in.Users[0].Username, []byte(username), 0600))
+			}
 			s, err := Start(cfg, builtin.Lookup)
 			check(t, err)
 			defer s.Close()
@@ -45,7 +52,7 @@ func TestAdditionalProtocols(t *testing.T) {
 			if in.Protocol == "mieru" {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				c, stop, err := testclient.Mieru(ctx, netip.MustParseAddrPort(in.Listen), dst, testUUID, in.Transport)
+				c, stop, err := testclient.Mieru(ctx, netip.MustParseAddrPort(in.Listen), dst, username, testUUID, in.Transport)
 				if stop != nil {
 					defer stop()
 				}
@@ -64,7 +71,7 @@ func TestAdditionalProtocols(t *testing.T) {
 			case "vmess":
 				c, err = testclient.VMess(c, dst, testUUID)
 			case "socks":
-				err = testclient.Socks(c, dst, testUUID)
+				err = testclient.Socks(c, dst, username, testUUID)
 			case "trojan":
 				err = testclient.Trojan(c, dst, testUUID)
 			case "anytls":
@@ -74,7 +81,7 @@ func TestAdditionalProtocols(t *testing.T) {
 					defer stop()
 				}
 			case "http", "naive":
-				_, err = fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\nPadding: test\r\n\r\n", dst, dst, base64.StdEncoding.EncodeToString([]byte(testUUID+":"+testUUID)))
+				_, err = fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\nPadding: test\r\n\r\n", dst, dst, base64.StdEncoding.EncodeToString([]byte(username+":"+testUUID)))
 				check(t, err)
 				r := bufio.NewReader(c)
 				resp, e := http.ReadResponse(r, &http.Request{Method: "CONNECT"})

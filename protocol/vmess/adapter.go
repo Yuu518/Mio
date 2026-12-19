@@ -14,7 +14,7 @@ import (
 type Adapter struct{}
 
 func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
-	return protocol.ReadUsers(in, func(u config.User) string { return u.UUID })
+	return protocol.ReadUsers(in)
 }
 func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle) (*protocol.Server, error) {
 	if c.ServerKey != "" || in.Method != "" || in.Authentication != "" || in.Version != 0 || in.Obfs != "" || in.Mode != "" {

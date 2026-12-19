@@ -20,9 +20,10 @@ func TestWorkingDirectoryPaths(t *testing.T) {
 	}
 	const data = `inbounds:
   - name: ss
-    protocol: shadowsocks
-    listen: '127.0.0.1:38697'
-    settings: {method: aes-128-gcm}
+    type: shadowsocks
+    listen: '127.0.0.1'
+    port: 38697
+    cipher: aes-128-gcm
     users: [{id: 1, key-file: secrets/user}]
     plugin: {name: demo, path: plugin}
 panels:
@@ -60,7 +61,7 @@ route:
 }
 
 func TestStrictDefaults(t *testing.T) {
-	const sample = "inbounds: [{name: a, listen: '127.0.0.1:1', protocol: snell, settings: {version: 6, auth: single-psk}, users: [{id: 1, psk-file: test}]}]\n"
+	const sample = "inbounds: [{name: a, listen: '127.0.0.1', port: 1, type: snell, version: 6, auth: single-psk, users: [{id: 1, psk-file: test}]}]\n"
 	c, err := Decode([]byte(sample), ".")
 	if err != nil || !c.Route.Concurrent || c.Route.Final != "direct" || c.Route.DialTimeout != 5*time.Second || c.State.StoreDNS.Enabled || c.DNS.Cache.Optimistic.Enabled || c.DNS.Cache.Prefetch.Enabled {
 		t.Fatal(c, err)

@@ -41,7 +41,7 @@ func TestUnixPanel(t *testing.T) {
 		case "/api/v2/server/config":
 			fmt.Fprintf(w, `{"node_config":{"protocol":"trojan","listen_ip":"127.0.0.1","server_port":%d,"tls":1,"network":"ws","networkSettings":{"path":"/stream","host":"example.org"}},"capabilities":{"report_ack":true,"report_parts":true}}`, port)
 		case "/api/v2/server/user":
-			fmt.Fprintf(w, `{"users":[{"id":7,"uuid":"%s"}]}`, testUUID)
+			fmt.Fprintf(w, `{"credential_protocol":"trojan","users":[{"id":7,"revision":1,"credential":{"password":"%s"}}]}`, testUUID)
 		default:
 			http.NotFound(w, r)
 		}
@@ -125,10 +125,15 @@ func TestUnixLocal(t *testing.T) {
 	dst := echo(t)
 	load := func(listen, socket string) config.Config {
 		t.Helper()
+		if listen != "" {
+			host, port, err := net.SplitHostPort(listen)
+			check(t, err)
+			listen = fmt.Sprintf("listen: %q\n    port: %s", host, port)
+		}
 		c, err := config.Decode([]byte(fmt.Sprintf(`inbounds:
   - name: local
-    protocol: vmess
-    listen: %q
+    type: vmess
+    %s
     listen-unix: %q
     users: [{id: 7, uuid-file: user}]
 `, listen, socket)), dir)

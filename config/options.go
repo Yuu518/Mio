@@ -3,26 +3,29 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
+	"strings"
 	"time"
 )
 
 type inboundOptions struct {
 	Name       string            `yaml:"name"`
 	Enabled    *bool             `yaml:"enabled"`
-	Protocol   string            `yaml:"protocol"`
-	Listen     string            `yaml:"listen"`
+	Protocol   string            `yaml:"type"`
+	Listen     *string           `yaml:"listen"`
+	Port       *uint16           `yaml:"port"`
 	ListenUnix string            `yaml:"listen-unix"`
-	Networks   []string          `yaml:"target-networks"`
-	Settings   protocolOptions   `yaml:"settings"`
+	Networks   []string          `yaml:"network"`
+	Settings   protocolOptions   `yaml:",inline"`
 	Transport  *transportOptions `yaml:"transport"`
 	Reality    *Reality          `yaml:"reality"`
 	Plugin     *Plugin           `yaml:"plugin"`
 	TLS        *struct {
-		CertFile string   `yaml:"cert-file"`
-		KeyFile  string   `yaml:"key-file"`
+		CertFile string   `yaml:"certificate"`
+		KeyFile  string   `yaml:"private-key"`
 		ECHFile  string   `yaml:"ech-key-file"`
 		ALPN     []string `yaml:"alpn"`
-	} `yaml:"tls"`
+	} `yaml:",inline"`
 	Obfs *struct {
 		Type     string  `yaml:"type"`
 		Password *string `yaml:"password-file"`
@@ -36,13 +39,25 @@ type inboundOptions struct {
 			Bandwidth `yaml:",inline"`
 		} `yaml:"brutal"`
 	} `yaml:"multiplex"`
-	Users []struct {
-		User   `yaml:",inline"`
-		Limits struct {
-			MaxConnections int `yaml:"max-connections"`
-			MaxUDP         int `yaml:"max-udp-sessions"`
-		} `yaml:"limits"`
-	} `yaml:"users"`
+	Single *userOptions  `yaml:",inline"`
+	Users  []userOptions `yaml:"users"`
+}
+
+type userOptions struct {
+	ID     *int64 `yaml:"id"`
+	User   User   `yaml:",inline"`
+	Limits struct {
+		MaxConnections int `yaml:"max-connections"`
+		MaxUDP         int `yaml:"max-udp-sessions"`
+	} `yaml:"limits"`
+}
+
+type userSecrets struct {
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	UUID     string `yaml:"uuid"`
+	PSK      string `yaml:"psk"`
+	UserKey  string `yaml:"userkey"`
 }
 
 type protocolOptions struct {
@@ -50,7 +65,7 @@ type protocolOptions struct {
 	Mode        *string        `yaml:"mode"`
 	Auth        *string        `yaml:"auth"`
 	SharedPSK   *string        `yaml:"shared-psk-file"`
-	Method      *string        `yaml:"method"`
+	Method      *string        `yaml:"cipher"`
 	ServerKey   *string        `yaml:"server-key-file"`
 	Flow        *string        `yaml:"flow"`
 	Decryption  *string        `yaml:"decryption-file"`
@@ -111,7 +126,7 @@ func (o protocolOptions) apply(in *Inbound) error {
 		{"mode", o.Mode != nil && (p != "snell" || value(o.Version) != 6)},
 		{"auth", o.Auth != nil && p != "snell"},
 		{"shared-psk-file", o.SharedPSK != nil && (p != "snell" || value(o.Auth) != "userkey")},
-		{"method", o.Method != nil && p != "shadowsocks"},
+		{"cipher", o.Method != nil && p != "shadowsocks"},
 		{"server-key-file", o.ServerKey != nil && p != "shadowsocks"},
 		{"flow", o.Flow != nil && p != "vless"},
 		{"decryption-file", o.Decryption != nil && p != "vless"},
@@ -123,11 +138,22 @@ func (o protocolOptions) apply(in *Inbound) error {
 		{"bandwidth", o.Bandwidth != nil && p != "hysteria2"},
 	} {
 		if field.invalid {
-			return fmt.Errorf("settings.%s: not applicable to this %s configuration", field.name, p)
+			return fmt.Errorf("%s: not applicable to this %s configuration", field.name, p)
 		}
 	}
 	in.Version, in.Mode, in.PSK = value(o.Version), value(o.Mode), value(o.SharedPSK)
 	in.Method, in.ServerKeyFile = value(o.Method), value(o.ServerKey)
+	if p == "shadowsocks" {
+		if in.Method == "" {
+			return errors.New("cipher: required for shadowsocks")
+		}
+		if o.ServerKey != nil && (in.ServerKeyFile == "" || !strings.HasPrefix(in.Method, "2022-")) {
+			return errors.New("server-key-file: expected a key file for SS2022")
+		}
+		if strings.HasPrefix(in.Method, "2022-") && len(in.Users) > 1 && in.ServerKey == "" && in.ServerKeyFile == "" {
+			return errors.New("users: multiple SS2022 users require a server password or server-key-file")
+		}
+	}
 	in.Flow, in.DecryptionFile = value(o.Flow), value(o.Decryption)
 	in.Congestion, in.Heartbeat, in.AuthTimeout = value(o.Congestion), value(o.Heartbeat), value(o.AuthTimeout)
 	in.Pattern, in.Padding = value(o.Pattern), value(o.Padding)
@@ -135,32 +161,32 @@ func (o protocolOptions) apply(in *Inbound) error {
 		in.UpMbps, in.DownMbps = int64(o.Bandwidth.Upload), int64(o.Bandwidth.Download)
 	}
 	if p == "tuic" && in.Version != 5 {
-		return errors.New("settings.version: TUIC requires version 5")
+		return errors.New("version: TUIC requires version 5")
 	}
 	if p != "snell" {
 		return nil
 	}
 	if in.Mode != "" && in.Mode != "default" && in.Mode != "unshaped" {
-		return errors.New("settings.mode: expected default or unshaped")
+		return errors.New("mode: expected default or unshaped")
 	}
 	if in.Version != 5 && in.Version != 6 {
-		return errors.New("settings.version: Snell requires version 5 or 6")
+		return errors.New("version: Snell requires version 5 or 6")
 	}
 	switch value(o.Auth) {
 	case "single-psk":
 		if len(in.Users) != 1 {
-			return errors.New("settings.auth: single-psk requires exactly one user")
+			return errors.New("auth: single-psk requires exactly one user")
 		}
 		in.UserID = in.Users[0].ID
 	case "per-user-psk":
 		in.Authentication = "psk"
 	case "userkey":
 		if in.PSK == "" {
-			return errors.New("settings.shared-psk-file: required for userkey")
+			return errors.New("shared-psk-file: required for userkey")
 		}
 		in.Authentication = "userkey"
 	default:
-		return errors.New("settings.auth: expected single-psk, per-user-psk or userkey")
+		return errors.New("auth: expected single-psk, per-user-psk or userkey")
 	}
 	return nil
 }
@@ -195,15 +221,37 @@ func (t transportOptions) apply(in *Inbound) error {
 
 func (o inboundOptions) inbound() (Inbound, error) {
 	in := Inbound{
-		Name: o.Name, Protocol: o.Protocol, Enabled: o.Enabled, Listen: o.Listen, ListenUnix: o.ListenUnix,
+		Name: o.Name, Protocol: o.Protocol, Enabled: o.Enabled, ListenUnix: o.ListenUnix,
 		Network: o.Networks, Reality: o.Reality, Plugin: o.Plugin,
 	}
 	if in.Protocol == "" {
-		return in, errors.New("protocol: required")
+		return in, errors.New("type: required")
+	}
+	if o.Single != nil {
+		single := *o.Single
+		if o.Users == nil {
+			if single.ID == nil {
+				single.ID = new(int64(1))
+			}
+			if in.Protocol == "snell" && o.Settings.Auth == nil {
+				o.Settings.Auth = new("single-psk")
+			}
+			o.Users = []userOptions{single}
+		} else {
+			if in.Protocol != "shadowsocks" || !strings.HasPrefix(value(o.Settings.Method), "2022-") || o.Settings.ServerKey != nil || single.User.Inline.Password == "" {
+				return in, errors.New("users: cannot be combined with single-user credentials")
+			}
+			in.ServerKey = single.User.Inline.Password
+			single.User.Inline.Password = ""
+			if single != (userOptions{}) {
+				return in, errors.New("users: only the SS2022 server password may accompany users")
+			}
+		}
 	}
 	in.Users = make([]User, 0, len(o.Users))
 	for _, u := range o.Users {
-		u.MaxConnections, u.MaxUDP = u.Limits.MaxConnections, u.Limits.MaxUDP
+		u.User.ID = value(u.ID)
+		u.User.MaxConnections, u.User.MaxUDP = u.Limits.MaxConnections, u.Limits.MaxUDP
 		in.Users = append(in.Users, u.User)
 	}
 	if err := o.Settings.apply(&in); err != nil {
@@ -216,7 +264,10 @@ func (o inboundOptions) inbound() (Inbound, error) {
 	}
 	if t := o.TLS; t != nil {
 		if t.ALPN != nil && in.Protocol != "tuic" {
-			return in, errors.New("tls.alpn: requires tuic")
+			return in, errors.New("alpn: requires tuic")
+		}
+		if t.CertFile == "" || t.KeyFile == "" {
+			return in, errors.New("certificate: both certificate and private-key are required")
 		}
 		in.TLS = &TLS{CertFile: t.CertFile, KeyFile: t.KeyFile, ECHFile: t.ECHFile}
 		in.ALPN = t.ALPN
@@ -254,31 +305,102 @@ func (o inboundOptions) inbound() (Inbound, error) {
 		in.Mux.Brutal.Enabled = m.Brutal.Enabled
 		in.Mux.Brutal.Up, in.Mux.Brutal.Down = uint64(up), uint64(down)
 	}
+	if o.Listen != nil || o.Port != nil || o.ListenUnix == "" {
+		ip, err := netip.ParseAddr(value(o.Listen))
+		if err != nil {
+			return in, errors.New("listen: expected an IPv4 or IPv6 address without a port")
+		}
+		if o.Port == nil {
+			return in, errors.New("port: required")
+		}
+		in.Listen = netip.AddrPortFrom(ip, *o.Port).String()
+	}
 	return in, nil
 }
 
-func (u User) validate(protocol, auth string) error {
-	want := "password-file"
-	switch protocol {
-	case "snell":
-		want = "psk-file"
-		if auth == "userkey" {
-			want = "userkey-file"
-		}
-	case "vmess", "vless", "tuic":
-		want = "uuid-file"
-	case "shadowsocks":
-		want = "key-file"
+type SecretSource struct {
+	File     string
+	Value    string `json:"-"`
+	field    string
+	maxBytes int
+}
+
+func (s SecretSource) Validate(value string) error {
+	if value == "" || len(value) > s.maxBytes || strings.ContainsAny(value, "\r\n\x00") || s.field == "username" && strings.Contains(value, ":") {
+		return fmt.Errorf("%s: invalid credential", s.field)
 	}
-	for _, file := range []struct{ name, path string }{
-		{"uuid-file", u.UUID}, {"password-file", u.Password}, {"psk-file", u.PSK}, {"userkey-file", u.UserKey}, {"key-file", u.Key},
+	return nil
+}
+
+func (u User) Credentials(protocol, auth string) (key, secret SecretSource, err error) {
+	var first, second string
+	switch protocol {
+	case "trojan", "hysteria2", "anytls":
+		first = "password"
+	case "socks", "http", "naive", "mieru":
+		first, second = "username", "password"
+	case "tuic":
+		first, second = "uuid", "password"
+	case "snell":
+		first = "psk"
+		if auth == "userkey" {
+			first = "userkey"
+		}
+	case "vmess", "vless":
+		first = "uuid"
+	case "shadowsocks":
+		first = "password"
+		if u.Key != "" {
+			if u.Password != "" {
+				return key, secret, errors.New("key-file: cannot be combined with password-file")
+			}
+			u.Password, u.Key = u.Key, ""
+		}
+	default:
+		return key, secret, errors.New("unsupported credential protocol")
+	}
+	maxBytes := 4096
+	if protocol == "socks" {
+		maxBytes = 255
+	}
+	for _, field := range []struct{ name, file, value string }{
+		{"uuid", u.UUID, u.Inline.UUID}, {"username", u.Username, u.Inline.Username}, {"password", u.Password, u.Inline.Password},
+		{"psk", u.PSK, u.Inline.PSK}, {"userkey", u.UserKey, u.Inline.UserKey}, {"key", u.Key, ""},
 	} {
-		if file.name == want && file.path == "" {
-			return fmt.Errorf("%s: required for %s", want, protocol)
+		if field.name != first && field.name != second {
+			if field.file != "" || field.value != "" {
+				name := field.name
+				if field.file != "" {
+					name += "-file"
+				}
+				if second != "" {
+					return key, secret, fmt.Errorf("%s: %s requires only (%s or %s-file) and (%s or %s-file)", name, protocol, first, first, second, second)
+				}
+				return key, secret, fmt.Errorf("%s: not applicable to %s", name, protocol)
+			}
+			continue
 		}
-		if file.name != want && file.path != "" {
-			return fmt.Errorf("%s: expected only %s", file.name, want)
+		if (field.file == "") == (field.value == "") {
+			return key, secret, fmt.Errorf("%s: specify exactly one of %s and %s-file", field.name, field.name, field.name)
 		}
+		source := SecretSource{File: field.file, Value: field.value, field: field.name, maxBytes: maxBytes}
+		if source.File == "" {
+			if err := source.Validate(source.Value); err != nil {
+				return key, secret, err
+			}
+		}
+		if field.name == first {
+			key = source
+		} else {
+			secret = source
+		}
+	}
+	return key, secret, nil
+}
+
+func (u User) validate(protocol, auth string) error {
+	if _, _, err := u.Credentials(protocol, auth); err != nil {
+		return err
 	}
 	if u.MaxConnections < 0 {
 		return errors.New("limits.max-connections: cannot be negative")

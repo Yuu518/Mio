@@ -25,14 +25,16 @@ type Destination struct {
 
 type sourcePortKey struct{}
 
-func WithSourcePort(ctx context.Context,port uint16) context.Context {
-    if port==0 {return ctx}
-    return context.WithValue(ctx,sourcePortKey{},port)
+func WithSourcePort(ctx context.Context, port uint16) context.Context {
+	if port == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, sourcePortKey{}, port)
 }
 
 func SourcePort(ctx context.Context) uint16 {
-    port,_:=ctx.Value(sourcePortKey{}).(uint16)
-    return port
+	port, _ := ctx.Value(sourcePortKey{}).(uint16)
+	return port
 }
 
 type PacketHandler func(netip.AddrPort, []byte) error
@@ -79,9 +81,25 @@ type Handle struct {
 	Packet func(context.Context, int64, netip.Addr, Datagrams) error
 }
 
+func SS2022Method(method string) (string, int) {
+	switch method {
+	case "2022-blake3-aes-128-gcm":
+		return "ss2022_aes128", 16
+	case "2022-blake3-aes-256-gcm":
+		return "ss2022_aes256", 32
+	default:
+		return "", 0
+	}
+}
+
+type Credential struct {
+	Key    string
+	Secret string
+}
+
 type Credentials struct {
-	Indexed   userindex.Index[int64, string] `json:"-"`
-	Users     map[int64]string
+	Indexed   userindex.Index[int64, Credential] `json:"-"`
+	Users     map[int64]Credential
 	ServerKey string
 	Obfs      string
 }
@@ -108,8 +126,19 @@ func ReadSecret(path string) (string, error) {
 	return value, nil
 }
 
-func ReadUsers(in config.Inbound, path func(config.User) string) (Credentials, error) {
-	out := Credentials{Users: make(map[int64]string, len(in.Users))}
+func readCredential(source config.SecretSource) (string, error) {
+	if source.File == "" {
+		return source.Value, nil
+	}
+	value, err := ReadSecret(source.File)
+	if err != nil {
+		return "", err
+	}
+	return value, source.Validate(value)
+}
+
+func ReadUsers(in config.Inbound) (Credentials, error) {
+	out := Credentials{ServerKey: in.ServerKey, Users: make(map[int64]Credential, len(in.Users))}
 	if in.ServerKeyFile != "" {
 		key, err := ReadSecret(in.ServerKeyFile)
 		if err != nil {
@@ -118,42 +147,49 @@ func ReadUsers(in config.Inbound, path func(config.User) string) (Credentials, e
 		out.ServerKey = key
 	}
 	for _, u := range in.Users {
-		file := path(u)
-		count := 0
-		for _, v := range []string{u.UUID, u.Key, u.PSK, u.UserKey, u.Password} {
-			if v != "" {
-				count++
-			}
-		}
-		if file == "" || count != 1 {
-			return out, fmt.Errorf("user %d: credential type mismatch", u.ID)
-		}
-		value, err := ReadSecret(file)
-		if err != nil {
-			return out, fmt.Errorf("user %d: %w", u.ID, err)
-		}
 		if _, exists := out.Users[u.ID]; exists {
 			return out, fmt.Errorf("duplicate user %d", u.ID)
 		}
-		out.Users[u.ID] = value
+		key, secret, err := u.Credentials(in.Protocol, in.Authentication)
+		if err != nil {
+			return out, fmt.Errorf("user %d: %w", u.ID, err)
+		}
+		var entry Credential
+		entry.Key, err = readCredential(key)
+		if err == nil {
+			entry.Secret, err = readCredential(secret)
+		}
+		if err != nil {
+			return out, fmt.Errorf("user %d: %w", u.ID, err)
+		}
+		out.Users[u.ID] = entry
 	}
 	return out, nil
 }
 
-func (c Credentials) Key(id int64) string {
+func (c Credentials) Entry(id int64) Credential {
 	if c.Users != nil {
 		return c.Users[id]
 	}
 	return c.Indexed.Get(id)
 }
 
+func (c Credentials) Key(id int64) string {
+	return c.Entry(id).Key
+}
+
 func (c Credentials) All() iter.Seq2[int64, string] {
-	if c.Users == nil {
-		return c.Indexed.All()
-	}
 	return func(yield func(int64, string) bool) {
+		if c.Users == nil {
+			for id, value := range c.Indexed.All() {
+				if !yield(id, value.Key) {
+					return
+				}
+			}
+			return
+		}
 		for id, key := range c.Users {
-			if !yield(id, key) {
+			if !yield(id, key.Key) {
 				return
 			}
 		}

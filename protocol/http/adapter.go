@@ -15,7 +15,7 @@ import (
 type Adapter struct{}
 
 func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
-	return protocol.ReadUsers(in, func(u config.User) string { return u.Password })
+	return protocol.ReadUsers(in)
 }
 func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle) (*protocol.Server, error) {
 	auth, handler, err := singbridge.PasswordAuth(c, h)

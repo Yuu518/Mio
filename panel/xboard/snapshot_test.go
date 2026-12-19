@@ -22,15 +22,15 @@ func TestUnchangedUserCache(t *testing.T) {
 				case "/api/v2/server/config":
 					fmt.Fprint(w, `{"node_config":{"listen_ip":"127.0.0.1","server_port":4000,"protocol":"snell","version":6,"multi_user_authentication":"psk"},"capabilities":{"report_ack":true,"report_parts":true}}`)
 				case "/api/v2/server/user":
-					a := `{"id":1,"uuid":"2527b4db-aebb-40fc-979d-6fbc482566e9"}`
-					b := fmt.Sprintf(`{"id":2,"uuid":"%s"}`, uid)
+					a := `{"id":1,"revision":1,"credential":{"psk":"2527b4db-aebb-40fc-979d-6fbc482566e9"}}`
+					b := fmt.Sprintf(`{"id":2,"revision":1,"credential":{"psk":"%s"}}`, uid)
 					switch count.Add(1) {
 					case 2:
 						a, b = b, a
 					case 3:
-						b = fmt.Sprintf(`{"id":2,"uuid":"%s","speed_limit":12}`, uid)
+						b = fmt.Sprintf(`{"id":2,"revision":1,"credential":{"psk":"%s"},"speed_limit":12}`, uid)
 					}
-					fmt.Fprintf(w, `{"users":[%s,%s]}`, a, b)
+					fmt.Fprintf(w, `{"credential_protocol":"snell","users":[%s,%s]}`, a, b)
 				default:
 					w.WriteHeader(404)
 				}

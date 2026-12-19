@@ -23,14 +23,14 @@ import (
 type Adapter struct{}
 
 func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
-	return protocol.ReadUsers(in, func(u config.User) string { return u.Password })
+	return protocol.ReadUsers(in)
 }
 func (Adapter) New(in config.Inbound, cred protocol.Credentials, h protocol.Handle) (*protocol.Server, error) {
 	if in.TLS == nil || cred.ServerKey != "" {
 		return nil, errors.New("Naive requires TLS and user passwords")
 	}
-	return protocol.Passwords(cred, func(key string) string {
-		return "Basic " + base64.StdEncoding.EncodeToString([]byte(key+":"+key))
+	return protocol.Passwords(cred, func(key protocol.Credential) string {
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(key.Key+":"+key.Secret))
 	}, func(auth func(string) int64) *protocol.Server {
 		return &protocol.Server{ALPN: []string{"h2", "http/1.1"}, TCP: func(ctx context.Context, c net.Conn) error {
 			handler := func(w http.ResponseWriter, r *http.Request) {

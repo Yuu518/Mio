@@ -1,6 +1,7 @@
 package xboard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,17 +78,65 @@ type envelope struct {
 	} `json:"capabilities"`
 }
 
+type credential struct {
+	UUID     string `json:"uuid,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	PSK      string `json:"psk,omitempty"`
+	Key      string `json:"key,omitempty"`
+}
+
+func (v *credential) UnmarshalJSON(raw []byte) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return errors.New("invalid credential object")
+	}
+	var fields credential
+	for d.More() {
+		name, err := d.Token()
+		if err != nil {
+			return err
+		}
+		var field *string
+		switch name {
+		case "uuid":
+			field = &fields.UUID
+		case "username":
+			field = &fields.Username
+		case "password":
+			field = &fields.Password
+		case "psk":
+			field = &fields.PSK
+		case "key":
+			field = &fields.Key
+		default:
+			return errors.New("unknown credential field")
+		}
+		if *field != "" || d.Decode(field) != nil || *field == "" {
+			return errors.New("invalid or duplicate credential field")
+		}
+	}
+	if _, err := d.Token(); err != nil {
+		return err
+	}
+	*v = fields
+	return nil
+}
+
 type account struct {
-	ID      int64  `json:"id"`
-	UUID    string `json:"uuid"`
-	Speed   int64  `json:"speed_limit"`
-	Devices int    `json:"device_limit"`
+	ID         int64      `json:"id"`
+	Credential credential `json:"credential"`
+	Revision   int64      `json:"revision"`
+	Speed      int64      `json:"speed_limit"`
+	Devices    int        `json:"device_limit"`
 }
 
 type Snapshot struct {
 	users            userindex.Index[int64, User]
 	limited, devices int
-	recent           userindex.Index[int64, int64]
+	recent           userindex.Index[int64, userChange]
+	removed          userindex.Index[int64, int64]
+	RequireFullAdd   bool `json:",omitempty"`
 	Scope            string
 	Rules            []config.Rule
 	Outbounds        []config.Outbound
@@ -101,7 +150,7 @@ type Snapshot struct {
 }
 
 func (s *Snapshot) Same(other *Snapshot) bool {
-	return s == other || s != nil && other != nil && s.users == other.users && maps.Equal(s.Counts, other.Counts) && s.recent == other.recent && s.SameConfig(other)
+	return s == other || s != nil && other != nil && s.users == other.users && maps.Equal(s.Counts, other.Counts) && s.recent == other.recent && s.removed == other.removed && s.RequireFullAdd == other.RequireFullAdd && s.SameConfig(other)
 }
 func (s *Snapshot) SameConfig(other *Snapshot) bool {
 	if s == nil || other == nil {
@@ -111,10 +160,12 @@ func (s *Snapshot) SameConfig(other *Snapshot) bool {
 	for _, v := range []*Snapshot{&x, &y} {
 		v.configTag, v.usersTag = "", ""
 		v.Counts = nil
-		v.recent = userindex.Index[int64, int64]{}
+		v.RequireFullAdd = false
+		v.recent = userindex.Index[int64, userChange]{}
+		v.removed = userindex.Index[int64, int64]{}
 		v.devices, v.limited = 0, 0
 		v.users = userindex.Index[int64, User]{}
-		v.Credentials.Indexed = userindex.Index[int64, string]{}
+		v.Credentials.Indexed = userindex.Index[int64, protocol.Credential]{}
 	}
 	return reflect.DeepEqual(x, y)
 }
@@ -170,17 +221,21 @@ func (c *Client) Fetch(ctx context.Context, m Member, prev *Snapshot, maxUsers i
 		out.usersTag = ""
 	}
 	var list struct {
-		Users []account `json:"users"`
+		CredentialProtocol string    `json:"credential_protocol"`
+		Users              []account `json:"users"`
 	}
 	tag, changed, err = c.request(ctx, m.ID, "user", nil, &list, out.usersTag)
 	if err != nil {
 		return nil, err
 	}
+	if !changed && out.usersTag == "" {
+		return nil, errors.New("missing XBoard user list")
+	}
 	if !changed && !configChanged && out.devices == 0 && prev != nil {
 		return prev, nil
 	}
 	if changed {
-		if list.Users == nil || len(list.Users) > maxUsers {
+		if list.CredentialProtocol != credentialProtocol(&out.Inbound) || list.Users == nil || len(list.Users) > maxUsers {
 			return nil, errors.New("invalid XBoard user list")
 		}
 		if err := c.reconcile(&out, prev, list.Users, maxUsers); err != nil {

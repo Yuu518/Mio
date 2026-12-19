@@ -18,12 +18,7 @@ func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
 	if in.ServerKeyFile != "" {
 		return protocol.Credentials{}, errors.New("unexpected server-key-file")
 	}
-	c, err := protocol.ReadUsers(in, func(u config.User) string {
-		if in.Authentication == "userkey" {
-			return u.UserKey
-		}
-		return u.PSK
-	})
+	c, err := protocol.ReadUsers(in)
 	if err == nil && in.Authentication == "userkey" {
 		c.ServerKey, err = protocol.ReadSecret(in.PSK)
 	}

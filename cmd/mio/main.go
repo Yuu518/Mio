@@ -172,6 +172,7 @@ func fingerprint(path string, c config.Config) [32]byte {
 			add(u.Key)
 			add(u.PSK)
 			add(u.UserKey)
+			add(u.Username)
 			add(u.Password)
 			add(u.UUID)
 		}

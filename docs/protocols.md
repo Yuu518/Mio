@@ -4,54 +4,89 @@
 
 ## 入站
 
-| 协议 | 本地认证字段 | 当前服务端范围 |
+| 协议 | 本地凭据文件 | 当前服务端范围 |
 | --- | --- | --- |
 | `snell` | 见下表 | v5 支持 `none`、`http`、`tls` 混淆。v6 支持 `default`、`unshaped` |
 | `hysteria2` | `password-file` | Hysteria 官方 v2 核心，TLS、QUIC、TCP 和 UDP、可选 Salamander |
-| `shadowsocks` | `key-file` | 传统 AEAD 使用密码。SS2022 多用户 AES-128/256-GCM 另需 `settings.server-key-file`，双方密钥分别按算法使用 16 或 32 字节的 Base64 编码 |
-| `vless` | `uuid-file` | TLS、REALITY、额外解密，基础模式或 TCP 上的 `settings.flow` 设为 `xtls-rprx-vision`。Vision 的原生 UDP 命令由协议库限制 |
+| `shadowsocks` | `key-file` | 传统 AEAD 使用密码。SS2022 AES-128/256-GCM 支持单密钥和多用户模式，见下文 |
+| `vless` | `uuid-file` | TLS、REALITY、额外解密，基础模式或 TCP 上的 `flow` 设为 `xtls-rprx-vision`。Vision 的原生 UDP 命令由协议库限制 |
 | `vmess` | `uuid-file` | AEAD，支持可选 TLS |
 | `trojan` | `password-file` | TLS 或 REALITY，支持流和数据报 |
-| `tuic` | `uuid-file` | v5，UUID 文本兼作密码，TLS 1.3。0-RTT 关闭 |
-| `anytls` | `password-file` | TLS，可选 `settings.padding-scheme` |
-| `mieru` | `password-file` | 同一凭据用作用户名和密码，固定端口，`transport.type` 可选 `tcp` 或 `udp`，可选 `settings.traffic-pattern` |
-| `socks` | `password-file` | SOCKS5，用户名与密码相同，可选 TLS |
-| `http` | `password-file` | HTTP 代理，用户名与密码相同，可选 TLS |
-| `naive` | `password-file` | TLS 上的 HTTP/1.1 和 HTTP/2 CONNECT，使用填充帧。暂按用户名和密码相同处理，仍需真实订阅客户端验证 |
+| `tuic` | `uuid-file`、`password-file` | v5，TLS 1.3。0-RTT 关闭 |
+| `anytls` | `password-file` | TLS，可选 `padding-scheme` |
+| `mieru` | `password-file`、`username-file` | 固定端口，`transport.type` 可选 `tcp` 或 `udp`，可选 `traffic-pattern` |
+| `socks` | `password-file`、`username-file` | SOCKS5，可选 TLS |
+| `http` | `password-file`、`username-file` | HTTP 代理，可选 TLS |
+| `naive` | `password-file`、`username-file` | TLS 上的 HTTP/1.1 和 HTTP/2 CONNECT，使用填充帧。仍需真实订阅客户端验证 |
+
+单用户直接在入站下填写凭据，省略 `id` 时使用 1。多用户在 `users` 列表中逐人填写 `id` 和凭据。两种写法都支持直接填写凭据或指定文件，同一凭据只能选择一种。TUIC v5 需要 UUID 和密码。SOCKS5、HTTP、Naive、Mieru 需要用户名和密码。面板模式由 XBoard 下发。
+
+### Shadowsocks 2022
+
+`cipher` 选择 `2022-blake3-aes-128-gcm` 或 `2022-blake3-aes-256-gcm`。密钥分别为 16 或 32 字节随机值的标准 Base64 编码。单密钥模式可以用 `openssl rand -base64 16` 或 `openssl rand -base64 32` 生成密钥，客户端直接使用同一个值。
+
+```yaml
+inbounds:
+  - name: ss-personal
+    type: shadowsocks
+    listen: "::"
+    port: 8388
+    cipher: 2022-blake3-aes-128-gcm
+    password: "<单用户密钥>"
+```
+
+使用文件时把 `password` 换成 `key-file: secrets/ss2022-single`。只有一项 `users` 且未配置服务端密钥时，也使用单密钥模式。多用户模式将服务端密钥放在入站的 `password` 或 `server-key-file` 中，每个用户使用独立密钥。即使只剩一个用户，配置了服务端密钥时客户端仍使用 `服务端密钥:用户密钥`。
+
+```yaml
+inbounds:
+  - name: ss-shared
+    type: shadowsocks
+    listen: "::"
+    port: 8389
+    cipher: 2022-blake3-aes-128-gcm
+    server-key-file: secrets/ss2022-server
+    users:
+      - id: 7
+        key-file: secrets/ss2022-7
+      - id: 8
+        key-file: secrets/ss2022-8
+```
+
+### Snell 和 Hysteria 2
 
 | Snell 认证 | 入站字段 | 用户字段 |
 | --- | --- | --- |
-| 单用户 | `settings.auth` 设为 `single-psk` | 只写一项，提供 `id` 和 `psk-file` |
-| 每用户独立 PSK | `settings.auth` 设为 `per-user-psk` | 每项写 `id` 和 `psk-file` |
-| 共享 PSK 和独立 UserKey | `settings.auth` 设为 `userkey`，提供 `settings.shared-psk-file` | 每项写 `id` 和 `userkey-file` |
+| 单用户 | `auth` 设为 `single-psk` | 只写一项，提供 `id` 和 `psk-file` |
+| 每用户独立 PSK | `auth` 设为 `per-user-psk` | 每项写 `id` 和 `psk-file` |
+| 共享 PSK 和独立 UserKey | `auth` 设为 `userkey`，提供 `shared-psk-file` | 每项写 `id` 和 `userkey-file` |
 
-本地 Snell 必须填写 `settings.version` 和 `settings.auth`。v5 用 `obfs.type` 选择混淆，v6 用 `settings.mode` 选择模式。XBoard 当前下发的是独立 PSK。v6 多用户 PSK 的长度须为 12 至 255 字节。单用户和共享 PSK 模式使用本地入站配置。
+本地 Snell 必须填写 `version`。直接在入站下写 `psk` 或 `psk-file` 时，`auth` 默认为 `single-psk`。使用 `users` 列表时填写上表中的 `auth`。v5 用 `obfs.type` 选择混淆，v6 用 `mode` 选择模式。XBoard 当前下发的是独立 PSK。v6 多用户 PSK 的长度须为 12 至 255 字节。单用户和共享 PSK 模式使用本地入站配置。
 
-Hysteria 2 只监听 UDP 端口，支持在 QUIC 内转发 TCP 和 UDP。`settings.bandwidth.upload` 和 `settings.bandwidth.download` 按用户视角写为 `50Mbps` 等带单位的值，零表示不设固定值。用户的 `rate-limit` 在 Mio 转发层执行。启用 Salamander 时填写 `obfs.type` 和 `obfs.password-file`，关闭时移除 `obfs`。替换用户口令或 TLS 证书可复用监听器，改变同端口的 QUIC 窗口、混淆或固定带宽参数需重启。TUIC 和 Mieru 在变更用户集合时会重建该监听器。
+Hysteria 2 只监听 UDP 端口，支持在 QUIC 内转发 TCP 和 UDP。`bandwidth.upload` 和 `bandwidth.download` 按用户视角写为 `50Mbps` 等带单位的值，零表示不设固定值。用户的 `rate-limit` 在 Mio 转发层执行。启用 Salamander 时填写 `obfs.type` 和 `obfs.password-file`，关闭时移除 `obfs`。替换用户口令或 TLS 证书可复用监听器，改变同端口的 QUIC 窗口、混淆或固定带宽参数需重启。TUIC 和 Mieru 在变更用户集合时会重建该监听器。
 
 ## 传输和资源
 
-`target-networks` 限制用户能够访问的目标网络。省略时允许入站支持的 TCP 和 UDP。`transport.type` 控制客户端到 Mio 的链路。VLESS、VMess 和 Trojan 可选 TCP、`ws`、`httpupgrade`、`h2`、`grpc`、`xhttp` 和 `mkcp`。WebSocket 和 HTTPUpgrade 用 `transport.path`、`transport.host`，HTTP/2 可使用 `transport.hosts` 列表，gRPC 用 `transport.service-name` 和单流 Tun。`multiplex` 支持 `enabled`、`padding`、`protocol` 和 `brutal`。支持 smux、yamux 和 h2mux，`multiplex.brutal.upload` 和 `multiplex.brutal.download` 在启用时都须填写正速率。Brutal 依赖 Linux 内核支持，未做实机验证。
+`network` 限制用户能够访问的目标网络。省略时允许入站支持的 TCP 和 UDP。`transport.type` 控制客户端到 Mio 的链路。VLESS、VMess 和 Trojan 可选 TCP、`ws`、`httpupgrade`、`h2`、`grpc`、`xhttp` 和 `mkcp`。WebSocket 和 HTTPUpgrade 用 `transport.path`、`transport.host`，HTTP/2 可使用 `transport.hosts` 列表，gRPC 用 `transport.service-name` 和单流 Tun。`multiplex` 支持 `enabled`、`padding`、`protocol` 和 `brutal`。支持 smux、yamux 和 h2mux，`multiplex.brutal.upload` 和 `multiplex.brutal.download` 在启用时都须填写正速率。Brutal 依赖 Linux 内核支持，未做实机验证。
 
 ### REALITY 与 VLESS 额外解密
 
 面板的 `tls: 2` 使用 `tls_settings` 中的服务名、端口、私钥、公钥和短 ID。将对应的目标精确写入面板条目的 `permissions.reality-targets`，例如 `["example.org:443"]`。省略端口时按 443 匹配。默认不允许面板选择任何目标。目标应由管理员确认适合该节点。REALITY 与常规 TLS 或 mKCP 不能同时启用。
 
-本地入站可按下例配置。密钥文件为单行文本。VLESS 的 `settings.decryption-file` 读取完整服务端解密参数，等价于 XBoard 下发的 `decryption`，支持 `mlkem768x25519plus` 的 `native`、`xorpub` 和 `random` 模式。仅使用 REALITY 时省略该文件。
+本地入站可按下例配置。密钥文件为单行文本。VLESS 的 `decryption-file` 读取完整服务端解密参数，等价于 XBoard 下发的 `decryption`，支持 `mlkem768x25519plus` 的 `native`、`xorpub` 和 `random` 模式。仅使用 REALITY 时省略该文件。
 
 ```yaml
 inbounds:
   - name: local-reality
-    listen: "127.0.0.1:10443"
-    protocol: vless
+    type: vless
+    listen: "127.0.0.1"
+    port: 10443
     transport: {type: tcp}
     reality:
       server-name: example.org
       target: example.org:443
       short-id: "0123456789abcdef"
       private-key-file: secrets/reality
-    settings:
-      decryption-file: secrets/vless-decryption
+    decryption-file: secrets/vless-decryption
     users:
       - id: 1001
         uuid-file: secrets/vless-1001
@@ -110,13 +145,28 @@ SS2022 的 TCP 使用 sing-shadowsocks，UDP 使用 shadowsocks-go 的 SS2022 �
 
 ## XBoard
 
+XBoard 和 Mio 需要一起升级。先迁移面板数据库，为现有用户和 SS2022 节点生成独立凭据，再启动 Mio。用户刷新原订阅地址即可。旧面板的共享 UUID 认证已移除。
+
+V2 和 V1 UniProxy 用户列表及 WebSocket 用户增删事件的顶层字段 `credential_protocol` 必须与当前节点匹配。传统 Shadowsocks 使用 `shadowsocks`，SS2022 分别使用 `ss2022_aes128` 和 `ss2022_aes256`，其他协议使用 Mio 对应的协议名。用户列表及新增、替换事件按用户下发 `id`、`revision`、`credential`、`speed_limit` 和 `device_limit`。`revision` 是同一用户在对应协议的凭据版本，从 1 开始，每次轮换递增。删除事件必须带用户 `id` 和该协议的 `revision`。缺少版本或版本落后的删除消息会触发全量核对。Mio 拒绝缺少版本、字段不匹配或版本倒退的凭据。凭据对象只接受下表中的字段，字段名区分大小写，不能重复或留空。V1 Tidalab 的 Trojan 和传统 Shadowsocks 沿用各自密码字段，另需 `revision`。
+
+| 协议 | `credential` 字段 |
+| --- | --- |
+| VMess、VLESS | `uuid` |
+| TUIC v5 | `uuid` 和 `password` |
+| SOCKS5、HTTP、Naive、Mieru | `username` 和 `password` |
+| Trojan、AnyTLS、Hysteria 2、传统 Shadowsocks | `password` |
+| Snell | `psk` |
+| SS2022 AES-128/256 | `key` |
+
+SS2022 机器密钥通过节点配置的 `server_key` 下发，父节点和子节点共享。两种密钥分别使用标准 Base64 编码的 16 或 32 字节随机值。客户端密码为 `机器密钥:用户密钥`。
+
 [机器示例](../configs/xboard.yaml) 使用 V2。[完整示例](../configs/full.yaml) 还包含指定节点和 V1 UniProxy。V1 只支持 `nodes` 及轮询，`api.variant` 默认为 `uniproxy`，也可设为 `tidalab` 接入 Trojan 或 Shadowsocks。V1 使用查询参数传令牌，反向代理日志应排除查询串。V2 使用 Bearer 身份认证。只在回环地址允许明文面板连接。
 
 - 每个条目用 `api.token` 直接填写单行令牌，或用 `api.token-file` 指向单行令牌文件，两者互斥。节点模式填写服务端令牌，机器模式填写对应机器的令牌。内联令牌用引号包裹，长度上限为 4096 字节。修改内联令牌后重新应用配置，文件令牌仍从原路径读取。
 - 两种模式都可省略 `permissions`。省略 `permissions.protocols` 时，机器接受面板分配且 Mio 支持的协议，指定节点使用各自的 `protocol`。填写协议清单后只允许清单内的协议。面板下发路由、创建自定义出口、执行外部插件和指定 REALITY 目标仍须单独授权。
 - 启用端口监听时，节点和机器模式都从面板读取监听端口。省略 `permissions.ports` 或设为 `[]` 时允许面板下发 1 至 65535 的端口。填写非空列表后仅接受其中的端口。端口限制与协议授权相互独立。
 - `sync.mode` 设为 `auto` 时优先协商 WebSocket 通知，HTTP 定期校准。`delta` 在服务端支持时处理用户新增、替换、删除。`poll` 只轮询。`notify` 只把消息用于触发刷新。默认连接同主机和端口的 WebSocket，单独部署时可通过 `permissions.websocket-host` 授权另一个 WSS 主机及端口。
-- 省略 `sync.pull-interval`、`report.interval` 时使用面板同步策略，初始为 1 分钟。面板用户变更后短期保留增量，防止面板的 15 秒缓存恢复旧凭据。
+- 省略 `sync.pull-interval`、`report.interval` 时使用面板同步策略，初始为 1 分钟。收到有效全量列表后，Mio 立即撤销列表中缺失的用户，并应用同版本凭据的最新限速和设备限制。短期保留的增量记录用于防止面板的 15 秒缓存恢复旧凭据。
 - 启用 `user-policy.enforce-device-limit` 后，同一面板配置内的入站按用户 ID 共享本机活跃 IP，TCP 和 UDP 共用名额。最后一条本机会话关闭后释放本地引用。不同面板配置独立统计，`user-policy.rate-limit-scope` 只控制带宽。HTTP 设备计数无法精确计算跨机重复 IP，远端计数可能滞后。WebSocket 设备列表可按 IP 去重。设备上报周期建议小于 300 秒。
 - `user-policy.rate-limit-scope` 默认为 `node-user`。示例中的 `panel-user` 让本进程同面板、同 ID、相同速率的用户共享带宽。流量账本仍按节点区分。
 - V2 机器批量上报先用不含流量的请求确认接口。回执按节点和分项处理。V1 没有可核对的批次序号，发送前持久化尝试标记。结果不明时暂停该节点后续计费发送，人工核账后再处理。当前没有自动核销旧版挂起批次的功能。
@@ -139,9 +189,9 @@ SS2022 的 TCP 使用 sing-shadowsocks，UDP 使用 shadowsocks-go 的 SS2022 �
 
 | 监听方式 | XBoard 节点模式，面板未下发套接字 | 本地 `inbounds` |
 | --- | --- | --- |
-| 仅端口 | 保持默认，端口由面板下发 | 只填 `listen` |
+| 仅端口 | 保持默认，端口由面板下发 | 填写 `listen` 和 `port` |
 | 仅 Unix | 填 `listen-unix`，`use-panel-port` 省略或设为 `false` | 只填 `listen-unix` |
-| 同时监听 | 填 `listen-unix` 和 `use-panel-port: true` | 同时填 `listen` 和 `listen-unix` |
+| 同时监听 | 填 `listen-unix` 和 `use-panel-port: true` | 填写 `listen`、`port` 和 `listen-unix` |
 
 以下为现有面板条目中的 `nodes` 片段。节点 1 和 2 保留端口监听，节点 8 同时开放面板端口和套接字。修改面板节点设置后重启 Mio，首次同步成功后新设置才能用于离线恢复。
 
@@ -231,7 +281,7 @@ node-tls:
 
 Mio 启动先恢复节点和用户，再后台请求面板。连接超时或普通 HTTP 错误保留现有授权，收到明确停用、移除成员或有效空用户列表会撤销相应授权。`sync.max-stale` 默认 `0s`，允许无限期离线，期间无法获知新撤销。设为正值后按最后一次成功同步时间计算有效期。首次启动没有有效缓存时仍需要面板可用。
 
-每个节点按用户 ID 单独加密保存用户记录。增删用户、换密码、调整限速或设备限制时，只写入或删除发生变化的用户记录。用户变更、用于防止旧列表覆盖增量的临时标记和节点校验信息在同一笔事务里提交。设置离线期限后，成功同步还会刷新时间。旧版整表缓存首次成功读取后自动迁移，仍使用同一个 `state.path`。迁移和更换加密身份时需要一次完整写入。
+每个节点按用户 ID 单独加密保存用户记录。增删用户、换密码、调整限速或设备限制时，只写入或删除发生变化的用户记录。用户变更、用于防止旧列表覆盖增量的临时标记和节点校验信息在同一笔事务里提交。设置离线期限后，成功同步还会刷新时间。快照版本为 5。用户移除后，更高版本可立即重新加入，同版本恢复需等待面板全量确认。临时记录超出上限时，Mio 单独保留已轮换用户的 ID 和最后版本，直到用户恢复或节点切换凭据协议。清理初始版本记录后，缺少版本记录的新增用户需要全量确认。Tidalab 也保留移除记录。首次升级会丢弃旧的整表和分行认证快照，需要在线重新同步。继续使用原 `state.path` 即可保留流量账本和证书。
 
 内存索引按分区写时复制，未变化的分区直接复用。WebSocket 增量按用户 ID 应用。HTTP 返回完整列表时仍需读取并比较整份响应，顺序变化不会重建用户对象或重写其缓存。单纯更新限速、设备限制不会重建协议认证表。转发时从内存获取授权，不逐连接读数据库。
 
@@ -239,7 +289,7 @@ Mio 启动先恢复节点和用户，再后台请求面板。连接超时或普�
 
 ACME 按需将 `http` 或 `dns` 加入许可列表，确认同意证书机构条款后设置 `agree-terms: true`。HTTP-01 仅使用本地授权的验证端口。DNS-01 当前只支持 Cloudflare，使用本地配置的区域和 API 令牌文件，不把面板变量写入进程环境。后台签发期间保留有效证书，首次签发成功后在下一次同步加载。没有在本次验证中发起公网签发。
 
-ECH 支持 X25519 的 `ECH KEYS` PEM，可在 `tls.ech-key-file` 本地指定。面板节点可在 `node-tls.ech-key-file` 或 `nodes[].tls.ech-key-file` 指定。面板启用 ECH 时也可提供内联密钥，不读取面板给出的任意路径。
+ECH 支持 X25519 的 `ECH KEYS` PEM，可在本地入站的 `ech-key-file` 指定。面板节点可在 `node-tls.ech-key-file` 或 `nodes[].tls.ech-key-file` 指定。面板启用 ECH 时也可提供内联密钥，不读取面板给出的任意路径。
 
 ## 尚未覆盖
 

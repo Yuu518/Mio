@@ -20,7 +20,7 @@ import (
 type Adapter struct{}
 
 func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
-	return protocol.ReadUsers(in, func(u config.User) string { return u.Password })
+	return protocol.ReadUsers(in)
 }
 func (Adapter) New(in config.Inbound, c protocol.Credentials, _ protocol.Handle) (*protocol.Server, error) {
 	if in.TLS != nil || c.ServerKey != "" {
@@ -43,8 +43,9 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, _ protocol.Handle)
 	users := map[string]int64{}
 	for i, id := range ids {
 		key := keys[i]
+		password := c.Entry(id).Secret
 		users[key] = id
-		cfg.Users = append(cfg.Users, &pb.User{Name: &key, Password: &key})
+		cfg.Users = append(cfg.Users, &pb.User{Name: &key, Password: &password})
 	}
 	if in.Pattern != "" {
 		cfg.TrafficPattern, err = trafficpattern.Decode(in.Pattern)

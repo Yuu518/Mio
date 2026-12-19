@@ -21,7 +21,7 @@ import (
 type Adapter struct{}
 
 func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
-	return protocol.ReadUsers(in, func(u config.User) string { return u.UUID })
+	return protocol.ReadUsers(in)
 }
 
 func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle) (*protocol.Server, error) {
@@ -39,7 +39,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 		if err != nil {
 			return nil, err
 		}
-		passwords[i] = c.Key(id)
+		passwords[i] = c.Entry(id).Secret
 	}
 	alpn := in.ALPN
 	if len(alpn) == 0 {

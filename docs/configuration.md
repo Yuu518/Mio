@@ -128,6 +128,8 @@ panels:
 | `user-policy.rate-limit-scope`、`enforce-device-limit` | 默认 `node-user` 和 `true`。`panel-user` 让同面板、同用户 ID、同速率的节点共享带宽，流量仍按节点记账 |
 | `snapshot.enabled`、`encryption-key-file` | 默认启用离线快照，从令牌派生密钥。独立密钥文件使用 32 字节密钥的标准 Base64 文本 |
 
+指定节点模式收到 Xboard 的停用响应，或收到带 `X-Xboard-Node-State: unavailable` 的 HTTP 410 响应后，会关闭该节点并清除离线快照。临时网络故障仍按 `sync.max-stale` 处理。增量同步中，已撤销的用户需要通过全量列表重新确认授权，单独提高凭据版本无法恢复访问。
+
 ### 可选权限
 
 两种模式均可省略整个 `permissions`，单独配置一项即可限制对应能力。
@@ -141,24 +143,31 @@ panels:
 
 ## 本地入站
 
-`inbounds[]` 需要唯一的 `name`、`protocol`、监听地址和 `users`。`enabled` 默认开启。`listen` 填写 IP 和端口，Trojan 和 VMess 可单独或同时填写 `listen-unix`。`target-networks` 限制转发目标，省略时允许协议支持的网络。只有对应协议的参数可以写入 `settings`。
+每个 `inbounds[]` 都需要唯一的 `name` 和协议 `type`。`enabled` 默认开启。IP 监听必须同时填写 `listen` 和整数 `port`。例如 `listen: "::"` 配合 `port: 8388` 监听双栈，`listen: 127.0.0.1` 只监听 IPv4 回环。IPv6 地址无需方括号。Trojan 和 VMess 可只填写 `listen-unix`，也可同时配置 IP 和端口。独立 DNS 监听和面板节点沿用各自的格式。
 
-| 协议 | `settings` 和其他选项 | 用户凭据 |
+`network` 是可选的目标网络列表，默认允许协议支持的 TCP 和 UDP。只允许其中一种时填写 `network: [tcp]` 或 `network: [udp]`。连接到入站所用的传输方式由协议和 `transport` 决定。
+
+单用户可直接在入站下填写凭据、`limits` 和 `rate-limit`，省略 `id` 时按用户 1 计量。多用户使用 `users` 列表，每项填写唯一的正整数 `id`。每个凭据可直接填写或从单行文本文件读取，例如 `password` 与 `password-file` 二选一。请限制 YAML 和凭据文件的读取权限。
+
+旧配置须把 `protocol` 改为 `type`，拆开地址和端口，去掉 `settings` 层，将参数移到入站下。Shadowsocks 的 `method` 改为 `cipher`，TLS 证书和私钥改用 `certificate` 和 `private-key`，目标网络用 `network`。
+
+| 协议 | 入站参数 | 用户凭据 |
 | --- | --- | --- |
-| `snell` | `version` 为 5 或 6，`auth` 必填。v5 的 `obfs.type` 为 `none`、`http` 或 `tls`。v6 的 `mode` 默认为 `default`，也支持 `unshaped` | `single-psk` 只填一个用户的 `psk-file`，`per-user-psk` 每人一个 `psk-file`。`userkey` 需要 `settings.shared-psk-file` 和每人的 `userkey-file` |
-| `shadowsocks` | `method`，SS2022 多用户另配 `server-key-file`。外部 `plugin` 使用 `name`、`path`、`options` 和 `args` | `key-file` |
-| `vless` | 可选 `flow`、`decryption-file`。可使用 TLS 或 REALITY | `uuid-file` |
-| `vmess`、`trojan` | 无专属设置，Trojan 需要 TLS 或 REALITY | VMess 用 `uuid-file`，Trojan 用 `password-file` |
-| `hysteria2` | `bandwidth.upload` 和 `bandwidth.download` 默认 `0`。可选 `obfs.type` 为 `salamander`，同时填写 `obfs.password-file` | `password-file` |
-| `tuic` | `version` 为 5，`heartbeat`、`auth-timeout`、`congestion-control` 省略时采用协议库默认值。`tls.alpn` 默认 `[h3]`，固定关闭 0-RTT | `uuid-file` |
-| `anytls`、`mieru` | 分别可选 `padding-scheme`、`traffic-pattern` | `password-file` |
-| `http`、`socks`、`naive` | 无专属设置，Naive 需要 TLS | `password-file` |
+| `snell` | `version` 为 5 或 6。直接配置 PSK 时可省略 `auth`，使用列表时显式指定认证模式。v5 使用 `obfs.type`，v6 使用 `mode` | `psk`。共享 PSK 模式使用 `shared-psk-file` 和每人的 `userkey` |
+| `shadowsocks` | `cipher`。SS2022 多用户在入站下填写服务端 `password` 或 `server-key-file`，并在 `users` 中填写每人的密钥。外部插件用 `plugin` | `password`，也可用 `key-file` 读取 |
+| `vless` | 可选 `flow`、`decryption-file`。可使用 TLS 或 REALITY | `uuid` |
+| `vmess`、`trojan` | Trojan 需要 TLS 或 REALITY | VMess 用 `uuid`，Trojan 用 `password` |
+| `hysteria2` | `bandwidth.upload` 和 `bandwidth.download` 默认 `0`。可选 `obfs.type` 为 `salamander`，同时填写 `obfs.password-file` | `password` |
+| `tuic` | `version` 为 5，`heartbeat`、`auth-timeout`、`congestion-control` 省略时采用协议库默认值。`alpn` 默认 `[h3]`，固定关闭 0-RTT | `uuid` 和 `password` |
+| `anytls` | 可选 `padding-scheme` | `password` |
+| `mieru` | 可选 `traffic-pattern` | `username` 和 `password` |
+| `http`、`socks`、`naive` | Naive 需要 TLS | `username` 和 `password`，SOCKS5 两个字段各限 1 至 255 字节 |
 
-每个用户使用唯一正整数 `id`。`users[].limits.max-connections` 和 `max-udp-sessions` 默认为 0，不另设用户上限。`users[].rate-limit.upload` 和 `download` 省略时不限速，支持正整数加 `Kbps`、`Mbps`、`Gbps`。所有速率按用户视角填写，上传指客户端发送。Hysteria 2 固定带宽和 Brutal 速率须能换算成整数 Mbps，例如 `50Mbps` 或 `1Gbps`。
+`users[].limits.max-connections` 和 `max-udp-sessions` 默认为 0，不另设用户上限。`users[].rate-limit.upload` 和 `download` 省略时不限速，支持正整数加 `Kbps`、`Mbps`、`Gbps`。所有速率按用户视角填写，上传指客户端发送。Hysteria 2 固定带宽和 Brutal 速率须能换算成整数 Mbps，例如 `50Mbps` 或 `1Gbps`。
 
 | 入站字段 | 适用范围及默认值 |
 | --- | --- |
-| `tls`、`reality` | TLS 使用 `cert-file`、`key-file` 和可选的 `ech-key-file`。REALITY 使用 `server-name`、`target`、`short-id`、`private-key-file`。二者互斥 |
+| `certificate`、`private-key`、`reality` | TLS 填写证书链和私钥的文件路径，可选 `ech-key-file`。REALITY 使用 `server-name`、`target`、`short-id`、`private-key-file`。二者互斥 |
 | `transport.type` | 可省略整个 `transport`，使用协议原生传输。显式填写时按协议选择 `tcp`、`udp`、`ws`、`httpupgrade`、`h2`、`grpc`、`xhttp`、`mkcp`、`quic` |
 | `transport.path`、`host`、`hosts`、`service-name` | WS、HTTPUpgrade、H2、XHTTP 可设路径和主机。`hosts` 仅 H2 可用，`service-name` 仅 gRPC 使用且必填 |
 | `transport` 的 QUIC 参数 | `max-streams` 默认 128。Hysteria 2 的 `max-idle-timeout`、`max-stream-receive-window`、`max-connection-receive-window` 默认 `30s`、`4MiB`、`10MiB`。TUIC 其余参数按协议库默认值 |
