@@ -1,0 +1,34 @@
+log:
+  level: info
+
+state:
+  path: data/state.db
+  store-dns: false
+dns:
+  listener:
+    enabled: true
+    listen: "127.0.0.1:5354"
+    network: [udp, tcp]
+  servers:
+    - https://1.1.1.1/dns-query
+    - h3://1.1.1.1/dns-query
+    - quic://dns.adguard-dns.com
+  query-timeout: 3s
+  cache:
+    enabled: true
+    negative-ttl-max: 30s
+    prefetch:
+      enabled: false
+      remaining-ttl-ratio: 0.1
+      domains: [www.example.com, static.example.net]
+      jitter: 2s
+      retry-interval: 30s
+    optimistic:
+      enabled: false
+      max-stale: 5m
+      retry-interval: 30s
+route:
+  rules:
+    - domain-suffix: [denied.example]
+      action: reject
+  final: direct

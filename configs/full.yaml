@@ -1,0 +1,419 @@
+log:
+  level: info
+  format: text
+  time-zone: local
+  output: data/mio.log
+  rotation:
+    max-size: 16MiB
+    interval: 24h
+    max-backups: 14
+    max-age: 336h
+    compress: true
+
+state:
+  path: data/state.db
+  traffic-checkpoint-interval: 5s
+  store-dns:
+    enabled: true
+    flush-interval: 5s
+    max-pending-bytes: 8MiB
+
+panels:
+  - name: main
+    type: xboard
+    enabled: true
+    api:
+      version: 2
+      url: https://panel.example.com
+      token-file: secrets/xboard-machine
+      timeout: 10s
+    machine-id: 1
+    sync:
+      mode: auto
+      max-stale: 6h
+      reconnect:
+        initial-delay: 2s
+        max-delay: 2m
+        jitter-ratio: 0.2
+    report:
+      traffic: true
+      online-users: true
+      online-devices: true
+      node-status: true
+      node-metrics: true
+      machine-status: true
+    user-policy:
+      rate-limit-scope: panel-user
+      enforce-device-limit: true
+    snapshot:
+      enabled: true
+      encryption-key-file: secrets/xboard-snapshot
+    node-tls:
+      allowed-cert-modes: [file]
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+
+  - name: selected-nodes
+    type: xboard
+    enabled: false
+    api:
+      version: 2
+      url: https://panel.example.com
+      token-file: secrets/xboard-server
+      timeout: 10s
+    nodes:
+      - id: 1
+        protocol: shadowsocks
+      - id: 2
+        protocol: snell
+      - id: 8
+        protocol: trojan
+        listen-unix: /run/mio/trojan.sock
+        use-panel-port: true
+        tls:
+          allowed-cert-modes: [file]
+          cert-file: tls/trojan.pem
+          key-file: tls/trojan.key
+    permissions:
+      protocols: [shadowsocks, snell, trojan]
+      ports: [8443, 8444, 8445]
+      accept-routes: true
+      local-outbounds: [direct, source-v4]
+      accept-custom-outbounds: false
+      reality-targets: []
+      plugins: {}
+      unix-socket-dir: /run/mio
+      websocket-host: ws.example.com
+    sync:
+      mode: delta
+      pull-interval: 60s
+      max-stale: 6h
+    report:
+      interval: 60s
+      traffic: true
+      online-users: true
+      online-devices: true
+      node-status: true
+      node-metrics: true
+    user-policy:
+      rate-limit-scope: node-user
+      enforce-device-limit: true
+
+  - name: uniproxy
+    type: xboard
+    enabled: false
+    api:
+      version: 1
+      variant: uniproxy
+      url: https://legacy.example.com
+      token: "REPLACE_WITH_XBOARD_SERVER_TOKEN"
+      timeout: 10s
+    nodes:
+      - id: 12
+        protocol: snell
+    sync:
+      mode: poll
+
+inbounds:
+  - name: local-vless
+    protocol: vless
+    enabled: true
+    listen: "127.0.0.1:9443"
+    target-networks: [tcp, udp]
+    transport:
+      type: ws
+      path: /proxy
+      host: node.example.com
+    tls:
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+    multiplex:
+      enabled: true
+      protocol: smux
+      padding: true
+      brutal:
+        enabled: false
+        upload: 50Mbps
+        download: 200Mbps
+    users:
+      - id: 1001
+        uuid-file: secrets/vless-1001
+        limits:
+          max-connections: 32
+          max-udp-sessions: 16
+        rate-limit:
+          upload: 50Mbps
+          download: 200Mbps
+      - id: 1002
+        uuid-file: secrets/vless-1002
+
+  - name: local-snell
+    protocol: snell
+    enabled: false
+    listen: "127.0.0.1:9444"
+    settings:
+      version: 6
+      mode: default
+      auth: per-user-psk
+    users:
+      - id: 1101
+        psk-file: secrets/snell-1101
+      - id: 1102
+        psk-file: secrets/snell-1102
+
+  - name: local-ss2022
+    protocol: shadowsocks
+    enabled: false
+    listen: "127.0.0.1:9445"
+    target-networks: [tcp, udp]
+    settings:
+      method: 2022-blake3-aes-128-gcm
+      server-key-file: secrets/ss2022-server
+    users:
+      - id: 1201
+        key-file: secrets/ss2022-1201
+
+  - name: local-hysteria2
+    protocol: hysteria2
+    enabled: false
+    listen: "127.0.0.1:9446"
+    target-networks: [tcp, udp]
+    settings:
+      bandwidth:
+        upload: 100Mbps
+        download: 500Mbps
+    transport:
+      type: quic
+      max-streams: 128
+      max-idle-timeout: 30s
+      max-stream-receive-window: 4MiB
+      max-connection-receive-window: 10MiB
+    tls:
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+    obfs:
+      type: salamander
+      password-file: secrets/hysteria2-obfs
+    users:
+      - id: 1301
+        password-file: secrets/hysteria2-1301
+        limits:
+          max-udp-sessions: 32
+
+  - name: local-tuic
+    protocol: tuic
+    enabled: false
+    listen: "127.0.0.1:9447"
+    settings:
+      version: 5
+      heartbeat: 10s
+      auth-timeout: 3s
+      congestion-control: bbr
+    transport:
+      type: quic
+      max-streams: 128
+      max-idle-timeout: 30s
+    tls:
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+      alpn: [h3]
+    users:
+      - id: 1401
+        uuid-file: secrets/tuic-1401
+
+  - name: local-trojan
+    protocol: trojan
+    enabled: false
+    listen: "127.0.0.1:9448"
+    listen-unix: /run/mio/local-trojan.sock
+    transport:
+      type: tcp
+    tls:
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+    users:
+      - id: 1501
+        password-file: secrets/trojan-1501
+
+  - name: local-vmess
+    protocol: vmess
+    enabled: false
+    listen: "127.0.0.1:9449"
+    transport:
+      type: grpc
+      service-name: mio
+    tls:
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+    users:
+      - id: 1601
+        uuid-file: secrets/vmess-1601
+
+  - name: local-anytls
+    protocol: anytls
+    enabled: false
+    listen: "127.0.0.1:9450"
+    tls:
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+    users:
+      - id: 1701
+        password-file: secrets/anytls-1701
+
+  - name: local-mieru
+    protocol: mieru
+    enabled: false
+    listen: "127.0.0.1:9451"
+    transport:
+      type: tcp
+    users:
+      - id: 1801
+        password-file: secrets/mieru-1801
+
+  - name: local-socks
+    protocol: socks
+    enabled: false
+    listen: "127.0.0.1:1080"
+    users:
+      - id: 1901
+        password-file: secrets/socks-1901
+
+  - name: local-http
+    protocol: http
+    enabled: false
+    listen: "127.0.0.1:8080"
+    target-networks: [tcp]
+    users:
+      - id: 2001
+        password-file: secrets/http-2001
+
+  - name: local-naive
+    protocol: naive
+    enabled: false
+    listen: "127.0.0.1:9452"
+    target-networks: [tcp]
+    tls:
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+    users:
+      - id: 2101
+        password-file: secrets/naive-2101
+
+  - name: snell-single
+    protocol: snell
+    enabled: false
+    listen: "127.0.0.1:9453"
+    settings:
+      version: 5
+      auth: single-psk
+    obfs:
+      type: http
+    users:
+      - id: 2201
+        psk-file: secrets/snell-2201
+
+  - name: snell-userkey
+    protocol: snell
+    enabled: false
+    listen: "127.0.0.1:9454"
+    settings:
+      version: 6
+      mode: unshaped
+      auth: userkey
+      shared-psk-file: secrets/snell-shared
+    users:
+      - id: 2301
+        userkey-file: secrets/snell-2301
+      - id: 2302
+        userkey-file: secrets/snell-2302
+
+  - name: vless-reality
+    protocol: vless
+    enabled: false
+    listen: "127.0.0.1:9455"
+    settings:
+      flow: xtls-rprx-vision
+    transport:
+      type: tcp
+    reality:
+      server-name: www.example.com
+      target: www.example.com:443
+      short-id: "0123456789abcdef"
+      private-key-file: secrets/reality
+    users:
+      - id: 2401
+        uuid-file: secrets/vless-2401
+
+dns:
+  listener:
+    enabled: true
+    listen: "127.0.0.1:5354"
+    network: [udp, tcp]
+  servers:
+    - https://1.1.1.1/dns-query
+    - quic://dns.adguard-dns.com
+  query-timeout: 3s
+  cache:
+    enabled: true
+    negative-ttl-max: 30s
+    prefetch:
+      enabled: false
+      remaining-ttl-ratio: 0.1
+      domains: [www.example.com, static.example.net]
+      jitter: 2s
+      retry-interval: 30s
+    optimistic:
+      enabled: false
+      max-stale: 5m
+      retry-interval: 30s
+
+route:
+  concurrent-dial: true
+  dial-timeout: 5s
+  rule-sets:
+    - name: blocked
+      type: local
+      format: domain-suffix
+      path: rules/blocked.txt
+  rules:
+    - rule-set: [blocked]
+      action: reject
+
+    - inbound: local-vless
+      user: [1001]
+      ip-cidr: [100.101.102.103/32]
+      network: tcp
+      port: [443]
+      action: direct
+
+    - ip-cidr: [100.101.102.103/32]
+      action: reject
+
+    - domain-suffix: [via-source.example]
+      outbound: source-v4
+
+  final: direct
+
+outbounds:
+  - name: source-v4
+    type: direct
+    bind-address: 192.0.2.10
+
+limits:
+  max-handshakes: 128
+  max-connections: 2000
+  max-streams: 4000
+  max-users-per-node: 50000
+  max-udp-sessions: 2000
+  max-udp-sessions-per-ip: 128
+  buffers:
+    tcp-relay: 96MiB
+    idle: 16MiB
+    udp-queue: 16MiB
+
+timeouts:
+  handshake: 8s
+  tcp-idle: 30m
+  udp-idle: 2m
+  half-close: 30s
+  shutdown: 15s

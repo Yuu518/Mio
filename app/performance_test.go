@@ -1,0 +1,196 @@
+package app
+
+import (
+	"io"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"mio/accounting"
+	"mio/config"
+	"mio/protocol"
+	"mio/protocol/builtin"
+	"mio/relay"
+	"mio/testutil"
+)
+
+func benchmarkServer(b *testing.B) *Server {
+	b.Helper()
+	dir := testutil.Dir(b)
+	cfg, err := config.Decode([]byte("dns:\n  servers: [udp://127.0.0.1:53]\n  listener: {enabled: true, listen: '127.0.0.1:0'}\n"), dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	cfg.DNS.Listener.Enabled = false
+	cfg.State.Path = filepath.Join(dir, "bench.db")
+	cfg.State.Checkpoint = time.Hour
+	s, err := Start(cfg, builtin.Lookup)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			b.Error(err)
+		}
+	})
+	n := &node{name: "xboard:main:0000000000000000000000000000000000000000000000000000000000000000:7:42", protocol: "snell", tcp: true, udp: true, rate: accounting.NewRate(), accepted: new(atomic.Uint64), serve: &protocol.Server{}}
+	edit := n.users.Edit()
+	for id := int64(1); id <= 4096; id++ {
+		edit.Set(id, &user{bandwidth: new(relay.Bandwidth)})
+	}
+	n.users = edit.Finish()
+	p := *s.current.Load()
+	p.nodes = map[string]*node{loopback: n}
+	s.current.Store(&p)
+	return s
+}
+
+func BenchmarkFlowChurn(b *testing.B) {
+	s := benchmarkServer(b)
+	var start atomic.Int64
+	source := netip.MustParseAddr("192.0.2.10")
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		i := start.Add(193)
+		for pb.Next() {
+			f, err := s.begin(s.ctx, loopback, source, i%4096+1, "", nil, "tcp")
+			if err != nil {
+				b.Error(err)
+				return
+			}
+			f.counter.Upload.Add(1500)
+			f.end()
+			i++
+		}
+	})
+}
+
+func BenchmarkUDPReply(b *testing.B) {
+	s := benchmarkServer(b)
+	dst, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer dst.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		data := make([]byte, 2048)
+		for {
+			n, src, err := dst.ReadFromUDPAddrPort(data)
+			if err != nil {
+				return
+			}
+			if _, err = dst.WriteToUDPAddrPort(data[:n], src); err != nil {
+				return
+			}
+		}
+	}()
+	f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("192.0.2.10"), 1, "", nil, "udp")
+	if err != nil {
+		b.Fatal(err)
+	}
+	a := newAssociation(f)
+	defer a.Close()
+	data := make([]byte, 1200)
+	target := dst.LocalAddr().String()
+	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
+	b.ResetTimer()
+	for range b.N {
+		if _, err := a.WriteTo(data, target); err != nil {
+			b.Fatal(err)
+		}
+		if n, _, err := a.ReadFrom(data); err != nil || n != len(data) {
+			b.Fatal(n, err)
+		}
+	}
+	b.StopTimer()
+	dst.Close()
+	<-done
+	if a.counter.Upload.Load() != uint64(b.N)*1200 || a.counter.Download.Load() != uint64(b.N)*1200 {
+		b.Fatal("traffic mismatch")
+	}
+}
+
+func BenchmarkSnellRelay(b *testing.B) {
+	b.Run("upload", func(b *testing.B) { benchmarkSnellDirection(b, 256<<10, 1) })
+	b.Run("download", func(b *testing.B) { benchmarkSnellDirection(b, 1, 256<<10) })
+}
+
+func benchmarkSnellDirection(b *testing.B, upload, download int) {
+	cfg, _ := fixture(b, "snell6")
+	cfg.Timeouts.Handshake = 10 * time.Second
+	s, err := Start(cfg, builtin.Lookup)
+	check(b, err)
+	defer s.Close()
+	target, err := net.Listen("tcp", loopback)
+	check(b, err)
+	var workers sync.WaitGroup
+	defer func() { target.Close(); workers.Wait() }()
+	block := max(upload, download)
+	workers.Go(func() {
+		for {
+			conn, err := target.Accept()
+			if err != nil {
+				return
+			}
+			workers.Go(func() {
+				defer conn.Close()
+				buf := make([]byte, block)
+				for {
+					if _, err := io.ReadFull(conn, buf[:upload]); err != nil {
+						return
+					}
+					if _, err := conn.Write(buf[:download]); err != nil {
+						return
+					}
+				}
+			})
+		}
+	})
+	var clients [16]net.Conn
+	for i := range clients {
+		c := connectTest(b, s, "snell6", nil, target.Addr().(*net.TCPAddr).AddrPort())
+		defer c.Close()
+		check(b, c.SetDeadline(time.Now().Add(time.Minute)))
+		clients[i] = c
+	}
+	var send sync.WaitGroup
+	b.ReportAllocs()
+	b.SetBytes(int64(block))
+	b.ResetTimer()
+	for i, c := range clients {
+		send.Go(func() {
+			buf := make([]byte, block)
+			for j := i; j < b.N; j += len(clients) {
+				if n, err := c.Write(buf[:upload]); err != nil || n != upload {
+					b.Error(n, err)
+					return
+				}
+				if _, err := io.ReadFull(c, buf[:download]); err != nil {
+					b.Error(err)
+					return
+				}
+			}
+		})
+	}
+	send.Wait()
+	b.StopTimer()
+	for _, c := range clients {
+		c.Close()
+	}
+	check(b, s.Close())
+	db, err := accounting.Open(cfg.State.Path, time.Hour, nil)
+	check(b, err)
+	defer db.Close()
+	up, down, err := db.Usage("test", 7)
+	if err != nil || up != uint64(b.N)*uint64(upload) || down != uint64(b.N)*uint64(download) {
+		b.Fatal(up, down, err)
+	}
+}

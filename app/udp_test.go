@@ -1,0 +1,357 @@
+package app
+
+import (
+	"crypto/tls"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"mio/accounting"
+	"mio/config"
+	"mio/protocol/builtin"
+	"mio/protocol/testclient"
+	"mio/testutil"
+)
+
+const loopback = "127.0.0.1:0"
+
+func udpEcho(t *testing.T) netip.AddrPort {
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		data := make([]byte, 65536)
+		for {
+			n, addr, err := c.ReadFromUDPAddrPort(data)
+			if err != nil {
+				return
+			}
+			c.WriteToUDPAddrPort(data[:n], addr)
+		}
+	}()
+	t.Cleanup(func() { c.Close(); <-done })
+	return c.LocalAddr().(*net.UDPAddr).AddrPort()
+}
+
+func TestPacketRelay(t *testing.T) {
+	for _, kind := range []string{"vless", "snell5", "snell6", "ss128", "ss256"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg, tc := fixture(t, kind)
+			cfg.Timeouts.UDP = 220 * time.Millisecond
+			s, err := Start(cfg, builtin.Lookup)
+			check(t, err)
+			defer s.Close()
+			dst := udpEcho(t)
+			key, method, network := testPSK, "", "tcp"
+			if kind == "vless" {
+				key = testUUID
+			}
+			if strings.HasPrefix(kind, "ss") {
+				in := cfg.Inbounds[0]
+				server, e := os.ReadFile(in.ServerKeyFile)
+				check(t, e)
+				user, e := os.ReadFile(in.Users[0].Key)
+				check(t, e)
+				key, method, network = string(server)+":"+string(user), in.Method, "udp"
+			}
+			raw, err := net.DialTimeout(network, s.listeners[loopback].Addr().String(), time.Second)
+			check(t, err)
+			defer raw.Close()
+			raw.SetDeadline(time.Now().Add(3 * time.Second))
+			if tc != nil {
+				raw = tls.Client(raw, tc)
+			}
+			c, err := testclient.Packet(raw, dst, kind, key, method)
+			check(t, err)
+			defer c.Close()
+			for range 3 {
+				_, err = c.WriteTo([]byte("mio"), net.UDPAddrFromAddrPort(dst))
+				check(t, err)
+				data := make([]byte, 4096)
+				n, from, err := c.ReadFrom(data)
+				check(t, err)
+				if string(data[:n]) != "mio" || from.String() != dst.String() {
+					t.Fatal(n, from)
+				}
+			}
+			eventually(t, func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.udpCount == 0 && s.sockets.Load() == 0 && len(s.perIP) == 0
+			})
+			check(t, s.store.Checkpoint())
+			up, down, err := s.store.Usage("test", 7)
+			check(t, err)
+			if up != 9 || down != 9 {
+				t.Fatal(up, down)
+			}
+		})
+	}
+}
+
+func TestShadowsocksUDPReload(t *testing.T) {
+	cfg, _ := fixture(t, "ss128")
+	in := cfg.Inbounds[0]
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	server, err := os.ReadFile(in.ServerKeyFile)
+	check(t, err)
+	old, err := os.ReadFile(in.Users[0].Key)
+	check(t, err)
+	addr := s.ports[loopback].pc.LocalAddr().String()
+	dst := udpEcho(t)
+	probe := func(key string, accepted bool) {
+		t.Helper()
+		raw, err := net.Dial("udp", addr)
+		check(t, err)
+		defer raw.Close()
+		c, err := testclient.Packet(raw, dst, "ss128", string(server)+":"+key, in.Method)
+		check(t, err)
+		defer c.Close()
+		check(t, raw.SetDeadline(time.Now().Add(time.Second)))
+		_, err = c.WriteTo([]byte("reload"), net.UDPAddrFromAddrPort(dst))
+		check(t, err)
+		data := make([]byte, 2048)
+		n, _, err := c.ReadFrom(data)
+		if !accepted {
+			if !os.IsTimeout(err) {
+				t.Fatal("expected revoked key to time out", n, err)
+			}
+			return
+		}
+		check(t, err)
+		if string(data[:n]) != "reload" {
+			t.Fatal("unexpected response")
+		}
+	}
+	probe(string(old), true)
+	next := base64.StdEncoding.EncodeToString([]byte("new-test-key-123"))
+	check(t, os.WriteFile(in.Users[0].Key, []byte(next), 0600))
+	check(t, s.Reload(cfg))
+	probe(next, true)
+	probe(string(old), false)
+}
+
+func TestUDPQueueReclaimed(t *testing.T) {
+	cfg, _ := fixture(t, "snell6")
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("192.0.2.1"), 7, "", nil, "udp")
+	check(t, err)
+	a := newAssociation(f)
+	defer a.Close()
+	for range cap(a.responses) {
+		data := a.pool.Take(1200)
+		s.queued.Add(int64(cap(data)))
+		a.responses <- datagram{data: data}
+	}
+	before := s.queued.Load()
+	if _, _, err = a.ReadFrom(make([]byte, 1)); err != io.ErrShortBuffer {
+		t.Fatal(err)
+	}
+	if s.queued.Load() != before-before/int64(cap(a.responses)) {
+		t.Fatal("short read did not return queue budget")
+	}
+	check(t, a.Close())
+	if s.queued.Load() != 0 || s.sockets.Load() != 0 {
+		t.Fatal(s.queued.Load(), s.sockets.Load())
+	}
+}
+
+func TestRepeatedSessionDrain(t *testing.T) {
+	cfg, _ := fixture(t, "snell6")
+	tcp, udp := echo(t), udpEcho(t)
+	const rounds = 8
+	for i := range rounds {
+		s, err := Start(cfg, builtin.Lookup)
+		check(t, err)
+		t.Cleanup(func() { s.Close() })
+		stream := connectTest(t, s, "snell6", nil, tcp)
+		exchange(t, stream, []byte("tcp"))
+		raw, err := net.DialTimeout("tcp", s.listeners[loopback].Addr().String(), time.Second)
+		check(t, err)
+		t.Cleanup(func() { raw.Close() })
+		raw.SetDeadline(time.Now().Add(3 * time.Second))
+		packets, err := testclient.Packet(raw, udp, "snell6", testPSK, "")
+		check(t, err)
+		_, err = packets.WriteTo([]byte("udp"), net.UDPAddrFromAddrPort(udp))
+		check(t, err)
+		data := make([]byte, 1024)
+		n, _, err := packets.ReadFrom(data)
+		check(t, err)
+		if string(data[:n]) != "udp" {
+			t.Fatal("unexpected payload")
+		}
+		check(t, s.Reload(cfg))
+		exchange(t, stream, []byte("ok"))
+		check(t, s.Close())
+		stream.Close()
+		packets.Close()
+		if len(s.active) != 0 || s.handshakes != 0 || s.streams != 0 || s.udpCount != 0 || len(s.perIP) != 0 || s.sockets.Load() != 0 || s.queued.Load() != 0 {
+			t.Fatalf("resources retained after shutdown %d", i)
+		}
+	}
+	store, err := accounting.Open(cfg.State.Path, time.Hour, nil)
+	check(t, err)
+	defer store.Close()
+	up, down, err := store.Usage("test", 7)
+	check(t, err)
+	if up != rounds*8 || down != rounds*8 {
+		t.Fatal("unexpected totals", up, down)
+	}
+}
+
+func TestSnellCredentials(t *testing.T) {
+	for _, kind := range []string{"snell5", "snell6", "snell5-http", "snell5-tls", "snell6-unshaped"} {
+		for _, mode := range []string{"single", "psk", "userkey"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				dir := testutil.Dir(t)
+				check(t, os.WriteFile(filepath.Join(dir, "psk"), []byte(testPSK), 0600))
+				userKey := ""
+				opts := "auth: single-psk\n    users: [{id: 7, psk-file: psk}]"
+				if mode == "psk" {
+					opts = "auth: per-user-psk\n    users: [{id: 7, psk-file: psk}, {id: 8, psk-file: alternate}]"
+					check(t, os.WriteFile(filepath.Join(dir, "alternate"), []byte("another-psk-1234"), 0600))
+				}
+				if mode == "userkey" {
+					userKey = "second-secret"
+					check(t, os.WriteFile(filepath.Join(dir, "user"), []byte(userKey), 0600))
+					opts = "shared-psk-file: psk\n      auth: userkey\n    users: [{id: 7, userkey-file: user}, {id: 8, userkey-file: alternate}]"
+					check(t, os.WriteFile(filepath.Join(dir, "alternate"), []byte("other-userkey"), 0600))
+				}
+				if len(kind) > 6 {
+					if kind[5] == '5' {
+						opts += "\n    obfs: {type: " + kind[7:] + "}"
+					} else {
+						opts = "mode: " + kind[7:] + "\n      " + opts
+					}
+				}
+				cfg, err := config.Decode([]byte(fmt.Sprintf(`inbounds:
+  - name: test
+    listen: 127.0.0.1:0
+    protocol: snell
+    settings:
+      version: %s
+      %s
+`, kind[5:6], opts)), dir)
+				check(t, err)
+				s, err := Start(cfg, builtin.Lookup)
+				check(t, err)
+				defer s.Close()
+				dst := echo(t)
+				for _, id := range []int{7, 8, 0} {
+					if id == 8 && mode == "single" {
+						continue
+					}
+					valid := id != 0
+					key, nested := testPSK, userKey
+					if id == 8 {
+						if mode == "psk" {
+							key = "another-psk-1234"
+						} else {
+							nested = "other-userkey"
+						}
+					}
+					if !valid {
+						if nested == "" {
+							key = "unknown-credential"
+						} else {
+							nested = "wrong-key"
+						}
+					}
+					raw, err := net.Dial("tcp", s.listeners[loopback].Addr().String())
+					check(t, err)
+					defer raw.Close()
+					raw.SetDeadline(time.Now().Add(2 * time.Second))
+					c, err := testclient.Dial(raw, dst, kind, key, nested)
+					if valid {
+						check(t, err)
+						exchange(t, c, []byte("valid"))
+						c.Close()
+					} else if err == nil {
+						c.Write([]byte("bad"))
+						if n, _ := c.Read(make([]byte, 3)); n != 0 {
+							t.Fatal("unauthorized connection")
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHysteria(t *testing.T) {
+	for _, obfs := range []string{"", "salamander"} {
+		t.Run("hysteria2-"+obfs, func(t *testing.T) {
+			cfg, tc := fixture(t, "vless")
+			in := &cfg.Inbounds[0]
+			in.Protocol = "hysteria2"
+			in.Users[0].Password = in.Users[0].UUID
+			in.Users[0].UUID = ""
+			if obfs != "" {
+				in.Obfs = obfs
+				in.ObfsPassword = filepath.Join(filepath.Dir(in.Users[0].Password), "obfs")
+				check(t, os.WriteFile(in.ObfsPassword, []byte(testUUID), 0600))
+				obfs = testUUID
+			}
+			s, err := Start(cfg, builtin.Lookup)
+			check(t, err)
+			defer s.Close()
+			addr := s.ports[loopback].pc.LocalAddr()
+			original := s.current.Load()
+			cert := in.TLS
+			in.TLS = nil
+			if err := s.Reload(cfg); err == nil || s.current.Load() != original {
+				t.Fatal("reload removed required TLS")
+			}
+			in.TLS = cert
+			if bad, e := testclient.Connect(addr, tc, "wrong", obfs); e == nil {
+				bad.Close()
+				t.Fatal("wrong password accepted")
+			}
+			client, err := testclient.Connect(addr, tc, testUUID, obfs)
+			check(t, err)
+			defer client.Close()
+			tcp := echo(t).String()
+			c, err := client.TCP(tcp)
+			check(t, err)
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(3 * time.Second))
+			exchange(t, c, []byte("hysteria"))
+			dst := udpEcho(t).String()
+			u, err := client.UDP()
+			check(t, err)
+			defer u.Close()
+			timeout := time.AfterFunc(4*time.Second, func() { client.Close() })
+			defer timeout.Stop()
+			check(t, u.Send([]byte("udp"), dst))
+			data, src, err := u.Receive()
+			check(t, err)
+			if string(data) != "udp" || src != dst {
+				t.Fatal(data, src)
+			}
+			check(t, s.store.Checkpoint())
+			up, down, err := s.store.Usage("test", 7)
+			check(t, err)
+			if up != 11 || down != 11 {
+				t.Fatal(up, down)
+			}
+			check(t, os.WriteFile(in.Users[0].Password, []byte("new-password"), 0600))
+			check(t, s.Reload(cfg))
+			if conn, e := client.TCP(tcp); e == nil {
+				conn.Close()
+				t.Fatal("revoked QUIC user accepted")
+			}
+		})
+	}
+}

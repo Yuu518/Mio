@@ -1,0 +1,16 @@
+log:
+  level: info
+
+state:
+  path: data/state.db
+
+inbounds:
+  - name: local-vless
+    protocol: vless
+    listen: "127.0.0.1:9443"
+    tls:
+      cert-file: tls/fullchain.pem
+      key-file: tls/privkey.pem
+    users:
+      - id: 1001
+        uuid-file: secrets/vless-1001

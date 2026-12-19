@@ -1,0 +1,325 @@
+package dialer
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"mio/logging"
+	"mio/protocol"
+	"mio/route"
+)
+
+type Resolver interface {
+	Lookup(context.Context, string, bool) ([]netip.Addr, error)
+}
+
+type Dialer struct {
+	Clients     map[string]*protocol.Client
+	Resolver    Resolver
+	Timeout     time.Duration
+	Concurrent  bool
+	Sockets     *atomic.Int64
+	SocketLimit int64
+	Connect     func(context.Context, netip.AddrPort, netip.Addr) (net.Conn, error)
+}
+
+type countedConn struct {
+	net.Conn
+	sockets *atomic.Int64
+	once    sync.Once
+	err     error
+}
+
+func (c *countedConn) Close() error {
+	c.once.Do(func() {
+		c.err = c.Conn.Close()
+		c.sockets.Add(-1)
+	})
+	return c.err
+}
+
+func (d Dialer) open(ctx context.Context, dst netip.AddrPort, bind netip.Addr) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	fn := d.Connect
+	if fn == nil {
+		fn = connect
+	}
+	if d.Sockets == nil {
+		return fn(ctx, dst, bind)
+	}
+	for {
+		n := d.Sockets.Load()
+		if n >= d.SocketLimit {
+			return nil, logging.NewError("udp_limit", "UDP socket limit")
+		}
+		if d.Sockets.CompareAndSwap(n, n+1) {
+			break
+		}
+	}
+	conn, err := fn(ctx, dst, bind)
+	if conn == nil {
+		d.Sockets.Add(-1)
+		return nil, err
+	}
+	return &countedConn{Conn: conn, sockets: d.Sockets}, err
+}
+
+func connect(ctx context.Context, to netip.AddrPort, bind netip.Addr) (net.Conn, error) {
+	d := net.Dialer{}
+	if bind.IsValid() {
+		if bind.Is4() != to.Addr().Is4() {
+			return nil, logging.NewError("incompatible_source", "incompatible source address")
+		}
+		d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(bind, 0))
+	}
+	return d.DialContext(ctx, "tcp", to.String())
+}
+
+func ConnectUDP(ctx context.Context, to netip.AddrPort, bind netip.Addr) (net.Conn, error) {
+	d := net.Dialer{}
+	if bind.IsValid() {
+		if bind.Is4() != to.Addr().Is4() {
+			return nil, logging.NewError("incompatible_source", "incompatible UDP source address")
+		}
+		d.LocalAddr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(bind, 0))
+	}
+	return d.DialContext(ctx, "udp", to.String())
+}
+
+var (
+	ErrRejected  = errors.New("destination rejected")
+	ErrNoRecords = logging.NewError("no_records", "no DNS records")
+	errWinner    = errors.New("another address connected")
+)
+
+type Outcome struct {
+	route.Decision
+	Stage              string
+	Attempts, Rejected int
+}
+
+type attempt struct {
+	addr     netip.AddrPort
+	decision route.Decision
+	number   int
+	started  time.Time
+}
+
+func (a attempt) start(ctx context.Context, network string, concurrent bool) attempt {
+	if logging.DebugEnabled() {
+		mode := "serial"
+		if concurrent {
+			mode = "concurrent"
+		}
+		a.started = time.Now()
+		logging.FromContext(ctx).Debug("dial.connecting", slog.Int("attempt", a.number), slog.String("mode", mode), slog.String("network", network), slog.String("destination", a.addr.String()))
+	}
+	return a
+}
+
+func (a attempt) finish(ctx context.Context, conn net.Conn, err error, lost bool) {
+	if !logging.DebugEnabled() {
+		return
+	}
+	fields := []slog.Attr{slog.Int("attempt", a.number), slog.String("destination", a.addr.String())}
+	if !a.started.IsZero() {
+		fields = append(fields, slog.Int64("duration_ms", time.Since(a.started).Milliseconds()))
+	}
+	msg := "dial.connected"
+	if lost {
+		msg = "dial.cancelled"
+		reason := logging.Reason(ctx.Err())
+		if errors.Is(context.Cause(ctx), errWinner) {
+			reason = "winner_selected"
+		}
+		fields = append(fields, slog.String("reason", reason))
+	} else if err != nil {
+		msg = "dial.failed"
+		fields = append(fields, slog.String("reason", logging.Reason(err)))
+	} else if conn != nil && conn.LocalAddr() != nil {
+		fields = append(fields, slog.String("local", conn.LocalAddr().String()))
+	}
+	logging.FromContext(ctx).Debug(msg, fields...)
+}
+
+func decision(ctx context.Context, t *route.Table, q route.Query) route.Decision {
+	match := t.Decision(q)
+	if logging.DebugEnabled() && (q.IP.IsValid() || match.Action == "reject") {
+		name := q.IP.String()
+		if !q.IP.IsValid() {
+			name = logging.Domain(q.Domain)
+		}
+		if match.Action == "reject" {
+			logging.FromContext(ctx).Debug("route.skipped", slog.String("destination", name), slog.String("rule", match.Rule))
+		} else {
+			logging.FromContext(ctx).Debug("route.selected", slog.String("destination", name), slog.String("rule", match.Rule), slog.String("outbound", match.Action))
+		}
+	}
+	return match
+}
+
+func (d Dialer) Dial(ctx context.Context, t *route.Table, q route.Query) (net.Conn, error) {
+	conn, _, err := d.DialResult(ctx, t, q)
+	return conn, err
+}
+
+func (d Dialer) DialResult(ctx context.Context, t *route.Table, q route.Query) (net.Conn, Outcome, error) {
+	out := Outcome{Stage: "route"}
+	if q.Port == 0 || q.Domain == "" && !q.IP.IsValid() {
+		return nil, out, ErrRejected
+	}
+	out.Decision = decision(ctx, t, q)
+	if out.Action == "reject" {
+		return nil, out, ErrRejected
+	}
+	ctx, stop := context.WithTimeout(ctx, d.Timeout)
+	defer stop()
+	dial := func(ctx context.Context, a attempt) (net.Conn, error) {
+		via := a.decision.Action
+		if o := t.Proxy(via); o.Name != "" {
+			return d.proxy(ctx, t, o, q.Network, a.addr)
+		}
+		return d.open(ctx, a.addr, t.Bind(via))
+	}
+	if q.IP.IsValid() {
+		out.Stage = "dial"
+		if err := ctx.Err(); err != nil {
+			return nil, out, err
+		}
+		out.Attempts = 1
+		a := attempt{addr: netip.AddrPortFrom(q.IP.Unmap(), q.Port), decision: out.Decision, number: 1}
+		a = a.start(ctx, q.Network, false)
+		conn, err := dial(ctx, a)
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil && conn != nil {
+			conn.Close()
+			conn = nil
+		}
+		a.finish(ctx, conn, err, false)
+		return conn, out, err
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	type batch struct {
+		ips []netip.Addr
+		err error
+	}
+	type result struct {
+		attempt
+		conn net.Conn
+		err  error
+	}
+	batches := make(chan batch, 2)
+	for _, ipv6 := range []bool{false, true} {
+		go func() {
+			ips, err := d.Resolver.Lookup(ctx, q.Domain, ipv6)
+			batches <- batch{ips, err}
+		}()
+	}
+	out.Stage = "dns"
+	seen := make(map[netip.Addr]bool)
+	var queued []attempt
+	var dnsErr, dialErr error
+	var rejected route.Decision
+	results := make(chan result)
+	running, pending := 0, 2
+	for pending > 0 || running > 0 || len(queued) > 0 {
+		for len(queued) > 0 && (d.Concurrent || running == 0) {
+			if err := ctx.Err(); err != nil {
+				return nil, out, err
+			}
+			a := queued[0]
+			queued = queued[1:]
+			running++
+			out.Attempts++
+			out.Stage = "dial"
+			out.Decision = a.decision
+			a.number = out.Attempts
+			a = a.start(ctx, q.Network, d.Concurrent)
+			go func() {
+				conn, err := dial(ctx, a)
+				if err != nil && conn != nil {
+					conn.Close()
+					conn = nil
+				}
+				select {
+				case results <- result{a, conn, err}:
+				case <-ctx.Done():
+					if conn != nil {
+						conn.Close()
+					}
+					a.finish(ctx, nil, err, true)
+				}
+			}()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, out, ctx.Err()
+		case b := <-batches:
+			pending--
+			if b.err != nil && logging.Reason(b.err) != "no_records" && (dnsErr == nil || logging.Reason(b.err) == "timeout") {
+				dnsErr = b.err
+			}
+			for _, ip := range b.ips {
+				ip = ip.Unmap()
+				if !ip.IsValid() || seen[ip] {
+					continue
+				}
+				seen[ip] = true
+				item := q
+				item.IP = ip
+				match := decision(ctx, t, item)
+				if match.Action == "reject" {
+					rejected = match
+					out.Rejected++
+					continue
+				}
+				queued = append(queued, attempt{addr: netip.AddrPortFrom(ip, q.Port), decision: match})
+			}
+		case r := <-results:
+			running--
+			out.Decision = r.decision
+			if ctx.Err() != nil {
+				if r.conn != nil {
+					r.conn.Close()
+				}
+				r.finish(ctx, nil, r.err, true)
+				return nil, out, ctx.Err()
+			}
+			r.finish(ctx, r.conn, r.err, false)
+			if r.conn != nil {
+				cancel(errWinner)
+				return r.conn, out, nil
+			}
+			if r.err != nil && !errors.Is(r.err, context.Canceled) {
+				dialErr = r.err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, out, err
+	}
+	if dialErr != nil {
+		return nil, out, dialErr
+	}
+	if out.Rejected > 0 && out.Attempts == 0 && dnsErr == nil {
+		out.Stage = "route"
+		out.Decision = rejected
+		return nil, out, ErrRejected
+	}
+	if dnsErr != nil {
+		return nil, out, dnsErr
+	}
+	return nil, out, ErrNoRecords
+}
