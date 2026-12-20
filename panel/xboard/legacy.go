@@ -8,11 +8,11 @@ import (
 
 func (c *Client) tidalab(ctx context.Context, m Member, prev *Snapshot, maxUsers int) (*Snapshot, error) {
 	type item struct {
-		ID       int64  `json:"id"`
-		Revision int64  `json:"revision"`
-		Port     uint16 `json:"port"`
-		Cipher   string `json:"cipher"`
-		Secret   string `json:"secret"`
+		ID       int64        `json:"id"`
+		Revision wireRevision `json:"revision"`
+		Port     uint16       `json:"port"`
+		Cipher   string       `json:"cipher"`
+		Secret   string       `json:"secret"`
 		Trojan   struct {
 			Password string `json:"password"`
 		} `json:"trojan_user"`
@@ -51,6 +51,7 @@ func (c *Client) tidalab(ctx context.Context, m Member, prev *Snapshot, maxUsers
 	}
 	out.usersTag = tag
 	if len(reply.Data) == 0 {
+		out.Legacy = !c.pins.modern(m.ID) && (prev == nil || prev.Legacy)
 		if err := c.reconcile(out, prev, nil, maxUsers); err != nil {
 			return nil, err
 		}
@@ -72,12 +73,27 @@ func (c *Client) tidalab(ctx context.Context, m Member, prev *Snapshot, maxUsers
 		}
 	}
 	out.Inbound = in
+	out.Legacy = reply.Data[0].Revision == 0
+	for _, u := range reply.Data {
+		if (u.Revision == 0) != out.Legacy {
+			return nil, errors.New("mixed Tidalab credentials")
+		}
+		if out.Legacy {
+			password := u.Trojan.Password
+			if m.Type == "shadowsocks" {
+				password = u.Secret
+			}
+			if _, err := legacyCredential(&in, password); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err = reconcileList(c, out, prev, reply.Data, maxUsers, func(u item) account {
 		key := u.Trojan.Password
 		if m.Type == "shadowsocks" {
 			key = u.Secret
 		}
-		return account{ID: u.ID, Credential: credential{Password: key}, Revision: u.Revision}
+		return account{ID: u.ID, Credential: credential{Password: key}, Revision: max(1, int64(u.Revision))}
 	}); err != nil {
 		return nil, err
 	}

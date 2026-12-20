@@ -31,17 +31,34 @@ func (s *Server) reportPanel(c *xboard.Client, snapshots map[int64]*xboard.Snaps
 		}
 		return false
 	}
-	for id := range snapshots {
-		var err error
-		batch, err = c.VerifyBatch(s.ctx, id)
-		if failed(0, err) {
-			return false
+	if batch {
+		if len(snapshots) == 0 && c.LegacyMachine {
+			batch = false
 		}
-		break
+		for _, snap := range snapshots {
+			if snap.LegacyReport {
+				batch = false
+				break
+			}
+		}
+	}
+	if batch {
+		for id := range snapshots {
+			var err error
+			batch, err = c.VerifyBatch(s.ctx, id)
+			if failed(0, err) {
+				return false
+			}
+			break
+		}
 	}
 	var status *metrics.Status
-	if xboard.Enabled(cfg.Status) || batch && xboard.Enabled(cfg.Machine) {
+	legacyMachine := c.LegacyMachine && xboard.Enabled(cfg.Machine)
+	if xboard.Enabled(cfg.Status) || batch && xboard.Enabled(cfg.Machine) || legacyMachine {
 		status = s.sampler.Read(s.ctx, s.cfg.State.Path)
+	}
+	if legacyMachine && status != nil && failed(0, c.MachineStatus(s.ctx, status)) {
+		return false
 	}
 	gc := []stats.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/cycles/total:gc-cycles"}}
 	var cores, load []float64
@@ -58,6 +75,9 @@ func (s *Server) reportPanel(c *xboard.Client, snapshots map[int64]*xboard.Snaps
 	for id, snap := range snapshots {
 		if s.ctx.Err() != nil {
 			return false
+		}
+		if !c.CanReport(snap) {
+			continue
 		}
 		name := c.Name(id)
 		alive, online, now := presence(sessions[id], previous[id], xboard.Enabled(cfg.Devices))
@@ -107,10 +127,11 @@ func (s *Server) reportPanel(c *xboard.Client, snapshots map[int64]*xboard.Snaps
 			}
 			c.Send(id, "node.status", p.Metrics)
 		}
-		if !batch && xboard.Enabled(cfg.Traffic) && failed(id, s.pushTraffic(c, id)) {
+		legacy := c.Panel.Version == 1 || snap.LegacyReport
+		if !batch && xboard.Enabled(cfg.Traffic) && failed(id, s.pushTraffic(c, id, legacy)) {
 			continue
 		}
-		if c.Panel.Version == 1 {
+		if legacy {
 			if err := c.LegacyStatus(s.ctx, id, p); err == nil {
 				previous[id] = now
 			} else {
@@ -188,8 +209,8 @@ func (s *Server) reportPanel(c *xboard.Client, snapshots map[int64]*xboard.Snaps
 	return retry
 }
 
-func (s *Server) sendBatch(c *xboard.Client, id int64, name string, b accounting.Batch) error {
-	if c.Panel.Version == 1 {
+func (s *Server) sendBatch(c *xboard.Client, id int64, name string, b accounting.Batch, legacy bool) error {
+	if legacy {
 		if err := s.store.MarkAttempt(name, b); err != nil {
 			return err
 		}

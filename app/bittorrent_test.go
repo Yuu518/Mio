@@ -100,6 +100,11 @@ func TestBitTorrentTCP(t *testing.T) {
 				c.Close()
 				forwarded += uint64(len(sample.want))
 			}
+			eventually(t, func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.streams == 0
+			})
 			check(t, s.store.Checkpoint())
 			up, _, err := s.store.Usage("test", 7)
 			check(t, err)

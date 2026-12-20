@@ -97,15 +97,20 @@ func (c *Client) listen(ctx context.Context, events chan<- Event) error {
 		mode = "delta"
 	}
 	query.Set("sync_mode", mode)
-	endpoint.RawQuery = query.Encode()
 	token, err := c.token()
 	if err != nil {
 		return err
 	}
+	headerToken := token
+	if auth := c.authentication(token); auth != nil && auth.query {
+		query.Set("token", token)
+		headerToken = ""
+	}
+	endpoint.RawQuery = query.Encode()
 	client := *c.http
 	client.Timeout = 0
 	dial, cancel := context.WithTimeout(ctx, c.Panel.Timeout)
-	conn, err := ws.Dial(dial, endpoint.String(), token, &client)
+	conn, err := ws.Dial(dial, endpoint.String(), headerToken, &client)
 	cancel()
 	if err != nil {
 		return err

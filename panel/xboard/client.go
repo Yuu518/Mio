@@ -29,6 +29,9 @@ var ErrUnavailable = errors.New("XBoard machine unavailable")
 var ErrDisabled = errors.New("XBoard node disabled")
 
 type Client struct {
+	auth                atomic.Pointer[tokenAuth]
+	pins                protocolPins
+	receipts            protocolPins
 	successes, failures atomic.Uint64
 	vault               *Archive
 	issuing             atomic.Bool
@@ -39,6 +42,8 @@ type Client struct {
 	machineTag          string
 	members             []Member
 	MachineBatch        bool
+	LegacyMachine       bool
+	batchRetry          time.Time
 	verified            bool
 
 	Panel  config.Panel
@@ -121,6 +126,29 @@ func (c *Client) do(ctx context.Context, id int64, path string, body, out any, t
 	if err != nil {
 		return "", false, err
 	}
+	discovery := c.Panel.Version == 2 && (path == "config" || path == "machine/nodes" || path == "handshake")
+	auth := c.authentication(token)
+	useQuery := auth != nil && auth.query
+	probe := discovery && (auth == nil || useQuery && time.Since(auth.checked) > 30*time.Minute)
+	if probe {
+		useQuery = false
+	}
+	result, changed, err := c.exchange(ctx, id, path, body, out, tag, token, useQuery)
+	if err == errTokenRequired {
+		if !probe {
+			return "", false, HTTPError(http.StatusUnprocessableEntity)
+		}
+		useQuery = true
+		result, changed, err = c.exchange(ctx, id, path, body, out, tag, token, true)
+
+	}
+	if probe && err == nil {
+		c.auth.Store(&tokenAuth{identity: sha256.Sum256([]byte(token)), query: useQuery, checked: time.Now()})
+	}
+	return result, changed, err
+}
+
+func (c *Client) exchange(ctx context.Context, id int64, path string, body, out any, tag, token string, useQuery bool) (string, bool, error) {
 	query := url.Values{}
 	if c.Panel.MachineID != 0 {
 		query.Set("machine_id", strconv.FormatInt(c.Panel.MachineID, 10))
@@ -128,8 +156,10 @@ func (c *Client) do(ctx context.Context, id int64, path string, body, out any, t
 	if id != 0 {
 		query.Set("node_id", strconv.FormatInt(id, 10))
 	}
-	if c.Panel.Version == 1 {
+	if c.Panel.Version == 1 || useQuery {
 		query.Set("token", token)
+	}
+	if c.Panel.Version == 1 {
 		kind := c.Panel.Protocol
 		if kind == "hysteria2" {
 			kind = "hysteria"
@@ -160,7 +190,7 @@ func (c *Client) do(ctx context.Context, id int64, path string, body, out any, t
 	if err != nil {
 		return "", false, err
 	}
-	if c.Panel.Version != 1 {
+	if c.Panel.Version != 1 && !useQuery {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Accept", "application/json")
@@ -196,6 +226,9 @@ func (c *Client) do(ctx context.Context, id int64, path string, body, out any, t
 		return "", false, errors.New("invalid panel response size")
 	}
 	if resp.StatusCode != 200 {
+		if resp.StatusCode == http.StatusUnprocessableEntity && !useQuery && c.Panel.Version == 2 && missingToken(raw) {
+			return "", false, errTokenRequired
+		}
 		var failure struct{ Message string }
 		if resp.StatusCode == 403 && json.Unmarshal(raw, &failure) == nil && failure.Message == "Server is disabled" {
 			return "", false, ErrDisabled
@@ -218,6 +251,7 @@ func (c *Client) Members(ctx context.Context) ([]Member, error) {
 	var body struct {
 		Nodes []Member `json:"nodes"`
 		Sync  *Policy  `json:"sync"`
+		Base  *Policy  `json:"base_config"`
 	}
 	tag, changed, err := c.request(ctx, 0, "machine/nodes", struct{}{}, &body, c.machineTag)
 	if err != nil {
@@ -242,8 +276,15 @@ func (c *Client) Members(ctx context.Context) ([]Member, error) {
 		seen[m.ID] = true
 	}
 	c.MachineBatch = body.Sync != nil
+	c.LegacyMachine = !c.MachineBatch && body.Base != nil || c.MachineBatch && !c.batchRetry.IsZero()
 	if body.Sync != nil {
 		c.policy = *body.Sync
+	} else if body.Base != nil {
+		c.policy = *body.Base
+	}
+	if !c.MachineBatch {
+		c.batchRetry = time.Time{}
+		c.verified = false
 	}
 	c.members = body.Nodes
 	c.machineTag = tag

@@ -145,9 +145,13 @@ SS2022 的 TCP 使用 sing-shadowsocks，UDP 使用 shadowsocks-go 的 SS2022 �
 
 ## XBoard
 
-XBoard 和 Mio 需要一起升级。先迁移面板数据库，为现有用户和 SS2022 节点生成独立凭据，再启动 Mio。用户刷新原订阅地址即可。旧面板的共享 UUID 认证已移除。
+Mio 按面板和节点自动识别凭据格式，无需增加配置。可先升级 Mio，再升级 XBoard。面板迁移保留了原用户凭据和 SS2022 机器密钥时，原客户端可继续使用。凭据发生变化时需刷新订阅。
 
-V2 和 V1 UniProxy 用户列表及 WebSocket 用户增删事件的顶层字段 `credential_protocol` 必须与当前节点匹配。传统 Shadowsocks 使用 `shadowsocks`，SS2022 分别使用 `ss2022_aes128` 和 `ss2022_aes256`，其他协议使用 Mio 对应的协议名。用户列表及新增、替换事件按用户下发 `id`、`revision`、`credential`、`speed_limit` 和 `device_limit`。`revision` 是同一用户在对应协议的凭据版本，从 1 开始，每次轮换递增。删除事件必须带用户 `id` 和该协议的 `revision`。缺少版本或版本落后的删除消息会触发全量核对。Mio 拒绝缺少版本、字段不匹配或版本倒退的凭据。凭据对象只接受下表中的字段，字段名区分大小写，不能重复或留空。V1 Tidalab 的 Trojan 和传统 Shadowsocks 沿用各自密码字段，另需 `revision`。
+旧版 V2 和 V1 UniProxy 的全量列表和新增事件使用用户 `id` 和 `uuid`，删除事件只需 `id`。VMess 和 VLESS 使用 UUID，TUIC 同时用它作密码，SOCKS5、HTTP、Naive、Mieru 同时用它作用户名和密码。SS2022 取 UUID 原始字符串的前 16 或 32 字节做标准 Base64 编码作为用户密钥，机器密钥仍读取节点配置的 `server_key`。其余协议用 UUID 作密码或 PSK。旧版 V1 Tidalab 在 Trojan 或传统 Shadowsocks 的密码字段中传递 UUID。
+
+同一批用户不能混用两种格式。切换到新版需要全量同步。确认新版后，Mio 在 `state.db` 中按面板名称、接口地址、机器 ID 和节点 ID 记录升级状态，即使关闭离线快照也保留该标记。该节点后续收到旧版列表会拒绝更新，增量格式不符时会重新拉取全量列表。同步失败时已有配置仍受 `sync.max-stale` 限制。
+
+新版 V2 和 V1 UniProxy 用户列表及 WebSocket 用户增删事件的顶层字段 `credential_protocol` 必须与当前节点匹配。传统 Shadowsocks 使用 `shadowsocks`，SS2022 分别使用 `ss2022_aes128` 和 `ss2022_aes256`，其他协议使用 Mio 对应的协议名。用户列表及新增、替换事件按用户下发 `id`、`revision`、`credential`、`speed_limit` 和 `device_limit`。`revision` 是同一用户在对应协议的凭据版本，从 1 开始，每次轮换递增。删除事件必须带用户 `id` 和该协议的 `revision`。缺少版本或版本落后的删除消息会触发全量核对。Mio 拒绝缺少版本、字段不匹配或版本倒退的凭据。凭据对象只接受下表中的字段，字段名区分大小写，不能重复或留空。V1 Tidalab 的 Trojan 和传统 Shadowsocks 沿用各自密码字段，另需 `revision`。
 
 | 协议 | `credential` 字段 |
 | --- | --- |
@@ -158,9 +162,11 @@ V2 和 V1 UniProxy 用户列表及 WebSocket 用户增删事件的顶层字段 `
 | Snell | `psk` |
 | SS2022 AES-128/256 | `key` |
 
-SS2022 机器密钥通过节点配置的 `server_key` 下发，父节点和子节点共享。两种密钥分别使用标准 Base64 编码的 16 或 32 字节随机值。客户端密码为 `机器密钥:用户密钥`。
+SS2022 机器密钥通过节点配置的 `server_key` 下发，父节点和子节点共享。新版面板新生成的密钥使用标准 Base64 编码的 16 或 32 字节随机值。客户端密码为 `机器密钥:用户密钥`。
 
-[机器示例](../configs/xboard.yaml) 使用 V2。[完整示例](../configs/full.yaml) 还包含指定节点和 V1 UniProxy。V1 只支持 `nodes` 及轮询，`api.variant` 默认为 `uniproxy`，也可设为 `tidalab` 接入 Trojan 或 Shadowsocks。V1 使用查询参数传令牌，反向代理日志应排除查询串。V2 使用 Bearer 身份认证。只在回环地址允许明文面板连接。
+[机器示例](../configs/xboard.yaml) 使用 V2。[完整示例](../configs/full.yaml) 还包含指定节点和 V1 UniProxy。V1 只支持 `nodes` 及轮询，`api.variant` 默认为 `uniproxy`，也可设为 `tidalab` 接入 Trojan 或 Shadowsocks。只在回环地址允许明文面板连接。
+
+V2 默认使用 Bearer。只有配置、机器节点列表或握手请求返回 HTTP 422，且明确指出缺少 `token` 时，Mio 才用查询参数重试一次。认证成功后，该客户端的 HTTP 和 WebSocket 请求共用识别结果。更换令牌或重启后重新识别，使用查询参数 30 分钟后会在下一次探测时优先尝试 Bearer。令牌错误、其他校验失败和上报请求不会触发认证重试。V1 和部分旧版 V2 会在 URL 中携带令牌，请从面板和反向代理的访问日志中排除查询串。
 
 - 每个条目用 `api.token` 直接填写单行令牌，或用 `api.token-file` 指向单行令牌文件，两者互斥。节点模式填写服务端令牌，机器模式填写对应机器的令牌。内联令牌用引号包裹，长度上限为 4096 字节。修改内联令牌后重新应用配置，文件令牌仍从原路径读取。
 - 两种模式都可省略 `permissions`。省略 `permissions.protocols` 时，机器接受面板分配且 Mio 支持的协议，指定节点使用各自的 `protocol`。填写协议清单后只允许清单内的协议。面板下发路由、创建自定义出口、执行外部插件和指定 REALITY 目标仍须单独授权。
@@ -169,7 +175,9 @@ SS2022 机器密钥通过节点配置的 `server_key` 下发，父节点和子�
 - 省略 `sync.pull-interval`、`report.interval` 时使用面板同步策略，初始为 1 分钟。收到有效全量列表后，Mio 立即撤销列表中缺失的用户，并应用同版本凭据的最新限速和设备限制。短期保留的增量记录用于防止面板的 15 秒缓存恢复旧凭据。
 - 启用 `user-policy.enforce-device-limit` 后，同一面板配置内的入站按用户 ID 共享本机活跃 IP，TCP 和 UDP 共用名额。最后一条本机会话关闭后释放本地引用。不同面板配置独立统计，`user-policy.rate-limit-scope` 只控制带宽。HTTP 设备计数无法精确计算跨机重复 IP，远端计数可能滞后。WebSocket 设备列表可按 IP 去重。设备上报周期建议小于 300 秒。
 - `user-policy.rate-limit-scope` 默认为 `node-user`。示例中的 `panel-user` 让本进程同面板、同 ID、相同速率的用户共享带宽。流量账本仍按节点区分。
-- V2 机器批量上报先用不含流量的请求确认接口。回执按节点和分项处理。V1 没有可核对的批次序号，发送前持久化尝试标记。结果不明时暂停该节点后续计费发送，人工核账后再处理。当前没有自动核销旧版挂起批次的功能。
+- V2 根据配置响应选择上报格式。使用 `node_config` 的节点必须同时支持 `report_ack` 和 `report_parts`，即使使用查询参数认证也要核对流标识和批次序号。确认分项回执后，该节点不会退回旧版上报。
+- 旧版 V2 的扁平配置从 `base_config` 读取同步间隔。流量和状态分开提交到 `report`，仅在收到 `data: true` 后销账。旧版 V2 和 V1 缺少可核对的批次序号，发送前持久化尝试标记。结果不明时暂停该节点的后续计费发送，重启也不会自动重发，需人工核账。
+- V2 机器批量上报先用不含流量的请求确认接口。旧面板不提供批量接口时按节点上报，机器状态单独提交。
 - V2 启用 `report.node-metrics` 时，面板的 API 状态按“成功次数/失败次数”显示。统计截至采样时已完成的面板 HTTP API 请求，当前上报的结果计入下一次采样。机器模式下同一机器的节点共享计数，重启 Mio 后从零开始。
 - 节点上传和下载速率以每秒字节数上报，使用两次采样间已写入检查点的字节量，短周期曲线可能有延迟。每轮采集一次运行时、各核心 CPU 和可用的系统负载。流量转发不直接查询数据库。
 - `permissions.accept-routes` 允许节点私有规则。面板的 block 映射为 `reject`，支持 direct、指定 DNS、授权标签分流。`permissions.local-outbounds` 限制本地出口引用。没有身份的独立 DNS 监听只使用本地规则。

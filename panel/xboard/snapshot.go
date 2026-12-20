@@ -111,6 +111,11 @@ func (a *Archive) Save(items map[int64]Saved) error {
 			return errors.New("invalid cached node identity")
 		}
 		s := *item.Snapshot
+		if s.LegacyReport {
+			next.Version = 7
+		} else if s.Legacy {
+			next.Version = max(next.Version, 6)
+		}
 		prev := a.versions[id]
 		digest := prev.digest
 		if err := deltaRows(a, id, 0, prev.users, s.users, &digest, &writes); err != nil {
@@ -246,6 +251,7 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 	versions := map[int64]stamp{}
 	items := map[int64]Saved{}
 	legacy := false
+	var modern, acknowledged []int64
 	err := a.db.View(func(tx *kv.Tx) error {
 		b := tx.Bucket(archiveBucket)
 		if b == nil {
@@ -267,7 +273,7 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 			legacy = true
 			return nil
 		}
-		if saved.Version != 5 || saved.Nodes == nil {
+		if (saved.Version < 5 || saved.Version > 7) || saved.Nodes == nil {
 			return errors.New("unknown XBoard cache format")
 		}
 		index = sha256.Sum256(raw)
@@ -276,7 +282,13 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 			if s == nil || s.Member.ID != id {
 				return errors.New("invalid cached node")
 			}
-			if expired(node.Updated, maxAge) {
+			if !s.Legacy {
+				modern = append(modern, id)
+			}
+			if !s.LegacyReport && a.receipts.db != nil {
+				acknowledged = append(acknowledged, id)
+			}
+			if s.Legacy && (saved.Version == 5 || a.pins.modern(id)) || s.LegacyReport && (saved.Version < 7 || a.receipts.modern(id)) || expired(node.Updated, maxAge) {
 				versions[id] = stamp{expired: true}
 				continue
 			}
@@ -290,6 +302,16 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	for _, id := range modern {
+		if err := a.pins.confirm(id); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range acknowledged {
+		if err := a.receipts.confirm(id); err != nil {
+			return nil, err
+		}
 	}
 	a.index, a.versions = index, versions
 	if legacy {

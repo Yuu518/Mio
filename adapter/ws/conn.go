@@ -11,7 +11,11 @@ import (
 type Conn struct{ c *websocket.Conn }
 
 func Dial(ctx context.Context, url, token string, client *http.Client) (*Conn, error) {
-	c, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}}})
+	options := &websocket.DialOptions{HTTPClient: client}
+	if token != "" {
+		options.HTTPHeader = http.Header{"Authorization": []string{"Bearer " + token}}
+	}
+	c, _, err := websocket.Dial(ctx, url, options)
 	if err != nil {
 		return nil, err
 	}

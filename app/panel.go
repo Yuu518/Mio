@@ -169,14 +169,14 @@ func (s *Server) renew(snap *xboard.Snapshot, ttl time.Duration) bool {
 	return true
 }
 
-func (s *Server) pushTraffic(c *xboard.Client, id int64) error {
+func (s *Server) pushTraffic(c *xboard.Client, id int64, legacy bool) error {
 	name := c.Name(id)
 	for range 1 + s.cfg.Limits.Users/512 {
 		b, err := s.store.Next(name)
 		if err != nil || len(b.Traffic) == 0 {
 			return err
 		}
-		if err = s.sendBatch(c, id, name, b); err != nil {
+		if err = s.sendBatch(c, id, name, b, legacy); err != nil {
 			return err
 		}
 		if err = s.store.Confirm(name, b.Stream, b.Seq); err != nil {

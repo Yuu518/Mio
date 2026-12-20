@@ -78,6 +78,45 @@ type envelope struct {
 	} `json:"capabilities"`
 }
 
+func decodeConfig(raw json.RawMessage, v1 bool) (envelope, bool, error) {
+	var info envelope
+	var fields struct {
+		Config json.RawMessage `json:"node_config"`
+		Caps   json.RawMessage `json:"capabilities"`
+		Sync   json.RawMessage `json:"sync"`
+		Base   *struct {
+			Pull  *int            `json:"pull_interval"`
+			Push  *int            `json:"push_interval"`
+			Ack   json.RawMessage `json:"report_ack"`
+			Parts json.RawMessage `json:"report_parts"`
+		} `json:"base_config"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return info, false, err
+	}
+	if fields.Config != nil {
+		if err := json.Unmarshal(raw, &info); err != nil {
+			return info, false, err
+		}
+		if !v1 && (!info.Caps.Ack || !info.Caps.Parts) {
+			return info, false, errors.New("XBoard traffic receipt support required")
+		}
+		return info, false, nil
+	}
+	if err := json.Unmarshal(raw, &info.Config); err != nil {
+		return info, false, err
+	}
+	if v1 {
+		return info, false, nil
+	}
+	base := fields.Base
+	if info.Config.Protocol == "" || fields.Caps != nil || fields.Sync != nil || base == nil || base.Pull == nil || base.Push == nil || base.Ack != nil || base.Parts != nil {
+		return info, false, errors.New("invalid legacy XBoard configuration")
+	}
+	info.Sync = Policy{Pull: *base.Pull, Push: *base.Push}
+	return info, true, nil
+}
+
 type credential struct {
 	UUID     string `json:"uuid,omitempty"`
 	Username string `json:"username,omitempty"`
@@ -119,6 +158,9 @@ func (v *credential) UnmarshalJSON(raw []byte) error {
 	if _, err := d.Token(); err != nil {
 		return err
 	}
+	if fields == (credential{}) || *v != (credential{}) {
+		return errors.New("empty or duplicate credential object")
+	}
 	*v = fields
 	return nil
 }
@@ -136,6 +178,8 @@ type Snapshot struct {
 	limited, devices int
 	recent           userindex.Index[int64, userChange]
 	removed          userindex.Index[int64, int64]
+	Legacy           bool `json:",omitempty"`
+	LegacyReport     bool `json:",omitempty"`
 	RequireFullAdd   bool `json:",omitempty"`
 	Scope            string
 	Rules            []config.Rule
@@ -147,6 +191,7 @@ type Snapshot struct {
 	Credentials         protocol.Credentials
 	Counts              map[int64]int
 	configTag, usersTag string
+	reportAuth          *tokenAuth
 }
 
 func (s *Snapshot) Same(other *Snapshot) bool {
@@ -159,6 +204,7 @@ func (s *Snapshot) SameConfig(other *Snapshot) bool {
 	x, y := *s, *other
 	for _, v := range []*Snapshot{&x, &y} {
 		v.configTag, v.usersTag = "", ""
+		v.reportAuth = nil
 		v.Counts = nil
 		v.RequireFullAdd = false
 		v.recent = userindex.Index[int64, userChange]{}
@@ -171,9 +217,36 @@ func (s *Snapshot) SameConfig(other *Snapshot) bool {
 }
 
 func (c *Client) Fetch(ctx context.Context, m Member, prev *Snapshot, maxUsers int) (*Snapshot, error) {
+	var next *Snapshot
+	var err error
 	if c.Panel.Variant == "tidalab" {
-		return c.tidalab(ctx, m, prev, maxUsers)
+		next, err = c.tidalab(ctx, m, prev, maxUsers)
+	} else {
+		next, err = c.fetchUsers(ctx, m, prev, maxUsers)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if next.Legacy && (c.pins.modern(m.ID) || prev != nil && !prev.Legacy) {
+		return nil, errors.New("refusing XBoard credential downgrade")
+	}
+	if next.LegacyReport && (c.receipts.modern(m.ID) || prev != nil && !prev.LegacyReport) {
+		return nil, errors.New("refusing XBoard receipt downgrade")
+	}
+	if !next.Legacy {
+		if err = c.pins.confirm(m.ID); err != nil {
+			return nil, err
+		}
+	}
+	if c.Panel.Version == 2 && !next.LegacyReport {
+		if err = c.receipts.confirm(m.ID); err != nil {
+			return nil, err
+		}
+	}
+	return next, nil
+}
+
+func (c *Client) fetchUsers(ctx context.Context, m Member, prev *Snapshot, maxUsers int) (*Snapshot, error) {
 	var out Snapshot
 	if prev != nil && prev.Member == m {
 		out = *prev
@@ -185,22 +258,19 @@ func (c *Client) Fetch(ctx context.Context, m Member, prev *Snapshot, maxUsers i
 	if t := out.Inbound.TLS; t != nil && !t.RenewAt.IsZero() && !time.Now().Before(t.RenewAt) {
 		out.configTag = ""
 	}
-	var info envelope
-	tag, changed, err := c.request(ctx, m.ID, "config", nil, &info, out.configTag)
+	var raw json.RawMessage
+	tag, changed, err := c.request(ctx, m.ID, "config", nil, &raw, out.configTag)
 	if err != nil {
 		return nil, err
 	}
 	configChanged := changed
 	if changed {
-		if c.Panel.Version == 1 && info.Config.Protocol == "" {
-			tag, _, err = c.request(ctx, m.ID, "config", nil, &info.Config, "")
-			if err != nil {
-				return nil, err
-			}
+		info, legacy, err := decodeConfig(raw, c.Panel.Version == 1)
+		if err != nil {
+			return nil, err
 		}
-		if c.Panel.Version != 1 && (!info.Caps.Ack || !info.Caps.Parts) {
-			return nil, errors.New("XBoard traffic receipt support required")
-		}
+		out.LegacyReport = legacy
+		out.reportAuth = nil
 		in, err := c.mapInbound(ctx, m, info.Config)
 		if err != nil {
 			return nil, err
@@ -220,10 +290,7 @@ func (c *Client) Fetch(ctx context.Context, m Member, prev *Snapshot, maxUsers i
 		out.configTag = tag
 		out.usersTag = ""
 	}
-	var list struct {
-		CredentialProtocol string    `json:"credential_protocol"`
-		Users              []account `json:"users"`
-	}
+	var list userBatch
 	tag, changed, err = c.request(ctx, m.ID, "user", nil, &list, out.usersTag)
 	if err != nil {
 		return nil, err
@@ -234,11 +301,18 @@ func (c *Client) Fetch(ctx context.Context, m Member, prev *Snapshot, maxUsers i
 	if !changed && !configChanged && out.devices == 0 && prev != nil {
 		return prev, nil
 	}
+	if out.LegacyReport {
+		out.reportAuth = c.auth.Load()
+	}
 	if changed {
-		if list.CredentialProtocol != credentialProtocol(&out.Inbound) || list.Users == nil || len(list.Users) > maxUsers {
+		if list.Users == nil || list.Action != "" || len(list.Users) > maxUsers {
 			return nil, errors.New("invalid XBoard user list")
 		}
-		if err := c.reconcile(&out, prev, list.Users, maxUsers); err != nil {
+		if err := list.prepare(&out.Inbound, false); err != nil {
+			return nil, err
+		}
+		out.Legacy = list.Protocol == ""
+		if err := reconcileList(c, &out, prev, list.Users, maxUsers, wireUser.account); err != nil {
 			return nil, err
 		}
 		if out.Pending() {

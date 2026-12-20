@@ -18,15 +18,16 @@ import (
 var archiveBucket = []byte("panel-snapshot-v1")
 
 type Archive struct {
-	db        *kv.DB
-	aead      cipher.AEAD
-	key       [32]byte
-	aad       [32]byte
-	token     [32]byte
-	integrity []byte
-	tracked   bool
-	index     [32]byte
-	versions  map[int64]stamp
+	pins, receipts *protocolPins
+	db             *kv.DB
+	aead           cipher.AEAD
+	key            [32]byte
+	aad            [32]byte
+	token          [32]byte
+	integrity      []byte
+	tracked        bool
+	index          [32]byte
+	versions       map[int64]stamp
 }
 
 type Saved struct {
@@ -35,6 +36,14 @@ type Saved struct {
 }
 
 func (c *Client) Archive(db *kv.DB) (*Archive, error) {
+	if err := c.pins.init(db, c.prefix); err != nil {
+		return nil, err
+	}
+	if c.Panel.Version == 2 {
+		if err := c.receipts.init(db, "receipts:"+c.prefix); err != nil {
+			return nil, err
+		}
+	}
 	enabled := Enabled(c.Panel.Snapshot.Enabled)
 	if !enabled && db != nil {
 		a := &Archive{db: db, key: sha256.Sum256([]byte(c.prefix))}
@@ -112,5 +121,5 @@ func (c *Client) newArchive(db *kv.DB, token string) (*Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Archive{integrity: integrity, tracked: c.Panel.MaxStale > 0, db: db, aead: aead, key: sha256.Sum256([]byte(c.prefix)), aad: sha256.Sum256(append(policy, token...)), token: sha256.Sum256([]byte(token))}, nil
+	return &Archive{pins: &c.pins, receipts: &c.receipts, integrity: integrity, tracked: c.Panel.MaxStale > 0, db: db, aead: aead, key: sha256.Sum256([]byte(c.prefix)), aad: sha256.Sum256(append(policy, token...)), token: sha256.Sum256([]byte(token))}, nil
 }

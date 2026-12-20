@@ -176,7 +176,7 @@ func (c *Client) reconcile(out, prev *Snapshot, list []account, maxUsers int) er
 
 func reconcileList[T any](c *Client, out, prev *Snapshot, list []T, maxUsers int, read func(T) account) error {
 	e := out.edit()
-	sameProtocol := prev != nil && credentialProtocol(&prev.Inbound) == credentialProtocol(&out.Inbound)
+	sameProtocol := prev != nil && prev.Legacy == out.Legacy && credentialProtocol(&prev.Inbound) == credentialProtocol(&out.Inbound)
 	now := time.Now().UnixNano()
 	if !sameProtocol {
 		out.RequireFullAdd = false
@@ -202,7 +202,14 @@ func reconcileList[T any](c *Client, out, prev *Snapshot, list []T, maxUsers int
 			matched++
 		}
 		change := e.recent.Get(a.ID)
-		if old.Account.ID == 0 {
+		if out.Legacy {
+			if change.Until != 0 {
+				if old.Account.ID == 0 {
+					continue
+				}
+				a = old.Account
+			}
+		} else if old.Account.ID == 0 {
 			floor := max(change.RemovedRevision, e.removed.Get(a.ID))
 			if a.Revision < floor || change.Until != 0 && a.Revision == floor {
 				continue
@@ -212,7 +219,7 @@ func reconcileList[T any](c *Client, out, prev *Snapshot, list []T, maxUsers int
 		} else if change.Until != 0 && a.Revision > 0 && a.Revision < old.Account.Revision {
 			a = old.Account
 		}
-		if sameProtocol && old.Account.ID != 0 && a.conflicts(old.Account) {
+		if sameProtocol && !out.Legacy && old.Account.ID != 0 && a.conflicts(old.Account) {
 			return errors.New("stale credential revision")
 		}
 		if sameProtocol && old.Account == a {
@@ -230,8 +237,11 @@ func reconcileList[T any](c *Client, out, prev *Snapshot, list []T, maxUsers int
 			if ok {
 				continue
 			}
+			if out.Legacy && e.recent.Get(id).Until != 0 {
+				continue
+			}
 			e.set(id, User{})
-			if sameProtocol {
+			if sameProtocol && !out.Legacy {
 				e.recent.Set(id, userChange{RemovedRevision: old.Account.Revision})
 			}
 		}
@@ -247,19 +257,22 @@ func (c *Client) Delta(event Event, base *Snapshot, maxUsers int) (*Snapshot, er
 	if base == nil || event.ID != base.Member.ID || base.Inbound.Protocol == "" {
 		return nil, errors.New("missing delta baseline")
 	}
-	var data struct {
-		CredentialProtocol string `json:"credential_protocol"`
-		Action             string
-		Users              []account
-	}
-	if json.Unmarshal(event.Data, &data) != nil || data.CredentialProtocol != credentialProtocol(&base.Inbound) || len(data.Users) == 0 || len(data.Users) > maxUsers || data.Action != "add" && data.Action != "remove" {
+	var data userBatch
+	if json.Unmarshal(event.Data, &data) != nil || len(data.Users) == 0 || len(data.Users) > maxUsers || data.Action != "add" && data.Action != "remove" {
 		return nil, errors.New("invalid user delta")
+	}
+	if (data.Protocol == "") != base.Legacy || base.Legacy && c.pins.modern(event.ID) {
+		return nil, errors.New("credential mode change requires a full sync")
+	}
+	if err := data.prepare(&base.Inbound, data.Action == "remove"); err != nil {
+		return nil, err
 	}
 	e := base.edit()
 	now := time.Now()
 	until := now.Add(16 * time.Second).UnixNano()
 	seen := make(map[int64]bool, len(data.Users))
-	for _, a := range data.Users {
+	for _, row := range data.Users {
+		a := row.account()
 		if a.ID <= 0 || seen[a.ID] {
 			return nil, errors.New("invalid user delta identity")
 		}
@@ -270,7 +283,7 @@ func (c *Client) Delta(event Event, base *Snapshot, maxUsers int) (*Snapshot, er
 		floor := max(last.RemovedRevision, base.removed.Get(a.ID))
 		change := userChange{Until: until}
 		if data.Action == "add" {
-			if previous.ID != 0 && a.conflicts(previous) {
+			if !base.Legacy && previous.ID != 0 && a.conflicts(previous) {
 				return nil, errors.New("stale user delta")
 			}
 			if previous.ID == 0 && (floor > 0 || base.RequireFullAdd) {
@@ -281,7 +294,7 @@ func (c *Client) Delta(event Event, base *Snapshot, maxUsers int) (*Snapshot, er
 			if err != nil {
 				return nil, err
 			}
-		} else {
+		} else if !base.Legacy {
 			if a.Revision < 1 || a.Revision < max(previous.Revision, floor) {
 				return nil, errors.New("missing or stale user removal revision")
 			}

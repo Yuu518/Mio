@@ -3,6 +3,7 @@ package xboard
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"mio/accounting"
@@ -61,7 +62,7 @@ func (c *Client) Submit(ctx context.Context, id int64, p Payload) (Receipt, erro
 }
 
 func (c *Client) VerifyBatch(ctx context.Context, id int64) (bool, error) {
-	if !c.MachineBatch {
+	if !c.MachineBatch || time.Now().Before(c.batchRetry) {
 		return false, nil
 	}
 	if c.verified {
@@ -74,7 +75,16 @@ func (c *Client) VerifyBatch(ctx context.Context, id int64) (bool, error) {
 	}
 	payload := map[string]any{"nodes": map[int64]any{id: map[string]any{"metrics": map[string]any{}}}}
 	_, _, err := c.request(ctx, 0, "machine/report", payload, &response, "")
+	if errors.Is(err, HTTPError(http.StatusNotFound)) || errors.Is(err, HTTPError(http.StatusMethodNotAllowed)) {
+		c.LegacyMachine = true
+		c.batchRetry = time.Now().Add(30 * time.Minute)
+		return false, nil
+	}
 	c.verified = err == nil && response.Results.Nodes[id].Status.OK
+	if c.verified {
+		c.LegacyMachine = false
+		c.batchRetry = time.Time{}
+	}
 	return c.verified, err
 }
 
@@ -101,7 +111,51 @@ func (c *Client) Batch(ctx context.Context, status *metrics.Status, nodes map[in
 	return response.Results.Nodes, nil
 }
 
+func (c *Client) CanReport(s *Snapshot) bool {
+	if !s.LegacyReport {
+		return true
+	}
+	if s.reportAuth == nil || c.receipts.modern(s.Member.ID) {
+		return false
+	}
+	token, err := c.token()
+	auth := c.authentication(token)
+	return err == nil && auth != nil && auth.identity == s.reportAuth.identity
+}
+
+func (c *Client) legacySubmit(ctx context.Context, id int64, p Payload) error {
+	if c.receipts.modern(id) {
+		return errors.New("refusing XBoard receipt downgrade")
+	}
+	var result struct {
+		Data bool `json:"data"`
+	}
+	if _, _, err := c.request(ctx, id, "report", p, &result, ""); err != nil {
+		return err
+	}
+	if !result.Data {
+		return errors.New("unconfirmed legacy XBoard report")
+	}
+	return nil
+}
+
+func (c *Client) MachineStatus(ctx context.Context, status *metrics.Status) error {
+	var result struct {
+		Data bool `json:"data"`
+	}
+	if _, _, err := c.request(ctx, 0, "machine/status", status, &result, ""); err != nil {
+		return err
+	}
+	if !result.Data {
+		return errors.New("unconfirmed XBoard machine status")
+	}
+	return nil
+}
+
 func (c *Client) LegacyTraffic(ctx context.Context, id int64, b accounting.Batch) error {
+	if c.Panel.Version == 2 {
+		return c.legacySubmit(ctx, id, Payload{Traffic: b.Traffic})
+	}
 	var result struct {
 		Data bool `json:"data"`
 		Ret  int  `json:"ret"`
@@ -126,6 +180,9 @@ func (c *Client) LegacyTraffic(ctx context.Context, id int64, b accounting.Batch
 }
 
 func (c *Client) LegacyStatus(ctx context.Context, id int64, p Payload) error {
+	if c.Panel.Version == 2 {
+		return c.legacySubmit(ctx, id, Payload{Alive: p.Alive, Online: p.Online, Status: p.Status, Metrics: p.Metrics})
+	}
 	if c.Panel.Variant == "tidalab" {
 		return nil
 	}
