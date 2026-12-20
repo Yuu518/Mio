@@ -1,0 +1,14 @@
+services:
+  mio:
+    image: ghcr.io/yuu518/mio:latest
+    container_name: mio
+    pull_policy: always
+    restart: unless-stopped
+    network_mode: host
+    stop_grace_period: 60s
+    volumes:
+      - /opt/mio:/opt/mio
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
