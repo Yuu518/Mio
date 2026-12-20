@@ -44,12 +44,18 @@ type inboundOptions struct {
 }
 
 type userOptions struct {
-	ID     *int64 `yaml:"id"`
-	User   User   `yaml:",inline"`
-	Limits struct {
+	ID          *int64   `yaml:"id"`
+	Credentials *User    `yaml:",inline"`
+	Rate        userRate `yaml:"rate-limit"`
+	Limits      struct {
 		MaxConnections int `yaml:"max-connections"`
 		MaxUDP         int `yaml:"max-udp-sessions"`
 	} `yaml:"limits"`
+}
+
+type userRate struct {
+	Upload   string `yaml:"upload"`
+	Download string `yaml:"download"`
 }
 
 type userSecrets struct {
@@ -227,8 +233,9 @@ func (o inboundOptions) inbound() (Inbound, error) {
 	if in.Protocol == "" {
 		return in, errors.New("type: required")
 	}
-	if o.Single != nil {
-		single := *o.Single
+	optionalAuth := in.Protocol == "http" || in.Protocol == "socks" || in.Protocol == "mixed"
+	if o.Single != nil || optionalAuth && o.Users == nil {
+		single := value(o.Single)
 		if o.Users == nil {
 			if single.ID == nil {
 				single.ID = new(int64(1))
@@ -236,23 +243,29 @@ func (o inboundOptions) inbound() (Inbound, error) {
 			if in.Protocol == "snell" && o.Settings.Auth == nil {
 				o.Settings.Auth = new("single-psk")
 			}
+			if optionalAuth && single.Credentials == nil {
+				in.Authentication = "none"
+			}
 			o.Users = []userOptions{single}
 		} else {
-			if in.Protocol != "shadowsocks" || !strings.HasPrefix(value(o.Settings.Method), "2022-") || o.Settings.ServerKey != nil || single.User.Inline.Password == "" {
+			user := value(single.Credentials)
+			single.Credentials = nil
+			if in.Protocol != "shadowsocks" || !strings.HasPrefix(value(o.Settings.Method), "2022-") || o.Settings.ServerKey != nil || user.Inline.Password == "" {
 				return in, errors.New("users: cannot be combined with single-user credentials")
 			}
-			in.ServerKey = single.User.Inline.Password
-			single.User.Inline.Password = ""
-			if single != (userOptions{}) {
+			in.ServerKey = user.Inline.Password
+			user.Inline.Password = ""
+			if single != (userOptions{}) || user != (User{}) {
 				return in, errors.New("users: only the SS2022 server password may accompany users")
 			}
 		}
 	}
 	in.Users = make([]User, 0, len(o.Users))
 	for _, u := range o.Users {
-		u.User.ID = value(u.ID)
-		u.User.MaxConnections, u.User.MaxUDP = u.Limits.MaxConnections, u.Limits.MaxUDP
-		in.Users = append(in.Users, u.User)
+		user := value(u.Credentials)
+		user.ID, user.Rate = value(u.ID), u.Rate
+		user.MaxConnections, user.MaxUDP = u.Limits.MaxConnections, u.Limits.MaxUDP
+		in.Users = append(in.Users, user)
 	}
 	if err := o.Settings.apply(&in); err != nil {
 		return in, err
@@ -337,7 +350,11 @@ func (u User) Credentials(protocol, auth string) (key, secret SecretSource, err 
 	switch protocol {
 	case "trojan", "hysteria2", "anytls":
 		first = "password"
-	case "socks", "http", "naive", "mieru":
+	case "socks", "http", "mixed":
+		if auth != "none" {
+			first, second = "username", "password"
+		}
+	case "naive", "mieru":
 		first, second = "username", "password"
 	case "tuic":
 		first, second = "uuid", "password"
@@ -360,7 +377,7 @@ func (u User) Credentials(protocol, auth string) (key, secret SecretSource, err 
 		return key, secret, errors.New("unsupported credential protocol")
 	}
 	maxBytes := 4096
-	if protocol == "socks" {
+	if protocol == "socks" || protocol == "mixed" {
 		maxBytes = 255
 	}
 	for _, field := range []struct{ name, file, value string }{

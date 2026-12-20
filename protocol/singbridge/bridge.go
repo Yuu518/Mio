@@ -12,6 +12,7 @@ import (
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/common/uot"
 
+	"mio/config"
 	"mio/protocol"
 )
 
@@ -34,10 +35,14 @@ func WrapUser(s Service, id int64) *protocol.Server {
 type Handler struct {
 	Native func(context.Context, int64, netip.Addr, net.Conn, protocol.Destination) error
 	protocol.Handle
-	Names map[string]int64
+	Names     map[string]int64
+	anonymous int64
 }
 
 func (h Handler) user(ctx context.Context) (int64, bool) {
+	if h.anonymous > 0 {
+		return h.anonymous, true
+	}
 	if h.Names != nil {
 		user, _ := auth.UserFromContext[string](ctx)
 		id, ok := h.Names[user]
@@ -45,7 +50,13 @@ func (h Handler) user(ctx context.Context) (int64, bool) {
 	}
 	return auth.UserFromContext[int64](ctx)
 }
-func PasswordAuth(c protocol.Credentials, h protocol.Handle) (*auth.Authenticator, Handler, error) {
+func PasswordAuth(in config.Inbound, c protocol.Credentials, h protocol.Handle) (*auth.Authenticator, Handler, error) {
+	if in.Authentication == "none" {
+		if len(in.Users) != 1 || in.Users[0].ID <= 0 {
+			return nil, Handler{}, errors.New("anonymous inbound requires one user ID")
+		}
+		return nil, Handler{Handle: h, anonymous: in.Users[0].ID}, nil
+	}
 	ids, values, err := c.List(nil)
 	if err != nil {
 		return nil, Handler{}, err

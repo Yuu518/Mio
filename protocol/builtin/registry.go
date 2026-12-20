@@ -8,6 +8,7 @@ import (
 	"mio/protocol/http"
 	"mio/protocol/hysteria2"
 	"mio/protocol/mieru"
+	"mio/protocol/mixed"
 	"mio/protocol/naive"
 	"mio/protocol/shadowsocks"
 	"mio/protocol/snell"
@@ -34,6 +35,8 @@ func Lookup(name string) (protocol.Adapter, error) {
 		return http.Adapter{}, nil
 	case "socks":
 		return socks.Adapter{}, nil
+	case "mixed":
+		return mixed.Adapter{}, nil
 	case "trojan":
 		return trojan.Adapter{}, nil
 	case "hysteria2":

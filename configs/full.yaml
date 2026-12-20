@@ -289,6 +289,16 @@ inbounds:
         username-file: secrets/http-2001-username
         password-file: secrets/http-2001
 
+  - name: local-mixed
+    type: mixed
+    enabled: false
+    listen: "127.0.0.1"
+    port: 7890
+    users:
+      - id: 2501
+        username-file: secrets/mixed-2501-username
+        password-file: secrets/mixed-2501
+
   - name: local-naive
     type: naive
     enabled: false

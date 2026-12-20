@@ -9,7 +9,7 @@ import (
 )
 
 func TestCredentialUsernames(t *testing.T) {
-	for _, name := range []string{"socks", "http", "naive", "mieru"} {
+	for _, name := range []string{"socks", "http", "mixed", "naive", "mieru"} {
 		u := User{Inline: userSecrets{Username: "a:b", Password: "secret"}}
 		if _, _, err := u.Credentials(name, ""); err == nil {
 			t.Error("accepted ambiguous username", name)
@@ -144,18 +144,55 @@ func TestSocksCredentialLength(t *testing.T) {
 			} else {
 				user.Inline.Password = value
 			}
-			_, _, err := user.Credentials("socks", "")
-			if (err == nil) != (size == 255) {
-				t.Fatalf("SOCKS %s length %d: %v", field, size, err)
+			for _, kind := range []string{"socks", "mixed"} {
+				_, _, err := user.Credentials(kind, "")
+				if (err == nil) != (size == 255) {
+					t.Fatalf("%s %s length %d: %v", kind, field, size, err)
+				}
 			}
 			if _, _, err := user.Credentials("http", ""); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	key, secret, err := (User{Username: "user", Password: "pass"}).Credentials("socks", "")
-	if err != nil || key.Validate(strings.Repeat("u", 256)) == nil || secret.Validate(strings.Repeat("p", 256)) == nil {
-		t.Fatal("invalid SOCKS file credential constraints", err)
+	for _, kind := range []string{"socks", "mixed"} {
+		key, secret, err := (User{Username: "user", Password: "pass"}).Credentials(kind, "")
+		if err != nil || key.Validate(strings.Repeat("u", 256)) == nil || secret.Validate(strings.Repeat("p", 256)) == nil {
+			t.Fatal("invalid file credential constraints", kind, err)
+		}
+	}
+}
+
+func TestAnonymousProxyUser(t *testing.T) {
+	for _, kind := range []string{"http", "socks", "mixed"} {
+		cfg, err := Decode([]byte(`inbounds:
+  - name: local
+    type: `+kind+`
+    listen: 127.0.0.1
+    port: 7890
+    id: 9
+    limits: {max-connections: 3, max-udp-sessions: 2}
+    rate-limit: {upload: 10Mbps}
+`), ".")
+		if err != nil {
+			t.Error(kind, err)
+			continue
+		}
+		users := cfg.Inbounds[0].Users
+		if len(users) != 1 || users[0].ID != 9 || users[0].MaxConnections != 3 || users[0].MaxUDP != 2 || users[0].Rate.Upload != "10Mbps" {
+			t.Error(kind, "incorrect anonymous user settings")
+		}
+		for _, fields := range []string{
+			"username: alice", "password: secret", "username: '', password: ''",
+			"password-file: ''", "username-file: user", "uuid: secret",
+			"users: []", "users: [{id: 1}]",
+			"users: [{id: 1, username: alice, password: secret}, {id: 2}]",
+		} {
+			raw := "inbounds: [{name: test, type: " + kind + ", listen: 127.0.0.1, port: 7890, " + fields + "}]"
+			if _, err := Decode([]byte(raw), "."); err == nil || strings.Contains(err.Error(), "secret") {
+				t.Errorf("%s %s: %v", kind, fields, err)
+			}
+		}
 	}
 }
 
@@ -163,7 +200,8 @@ func TestInvalidInboundCredentials(t *testing.T) {
 	const ss = "type: shadowsocks, cipher: 2022-blake3-aes-128-gcm, "
 	for _, fields := range []string{
 		"type: vmess, id: 0, uuid: secret",
-		"type: http, password: secret",
+		"type: naive",
+		"type: mieru",
 		"type: tuic, version: 5, password: secret",
 		"type: vless, uuid: secret, uuid-file: file",
 		"type: trojan, password: secret, users: [{id: 1, password: other}]",
@@ -193,7 +231,7 @@ func TestFullConfiguration(t *testing.T) {
 	if p.Mode != "machine" || p.MachineID != 1 || p.Version != 2 || p.Retry.Jitter != 0.2 || p.MaxStale != 6*time.Hour || p.RateScope != "panel-user" || !p.AutoPush || !p.AutoPull || p.TLS == nil || p.TLS.KeyFile != filepath.Join("root", "tls", "privkey.pem") {
 		t.Fatal("incorrect panel defaults or overrides")
 	}
-	if cfg.State.Checkpoint != 5*time.Second || cfg.Log.Level != "info" || cfg.Limits.Buffers.TCP != 96<<20 || !cfg.State.StoreDNS.Enabled || len(cfg.Inbounds) != 16 {
+	if cfg.State.Checkpoint != 5*time.Second || cfg.Log.Level != "info" || cfg.Limits.Buffers.TCP != 96<<20 || !cfg.State.StoreDNS.Enabled || len(cfg.Inbounds) != 17 {
 		t.Fatal("incorrect global settings")
 	}
 	vless := cfg.Inbounds[0]
@@ -238,7 +276,7 @@ func TestTransportSettings(t *testing.T) {
 }
 
 func TestSeparateCredentialFiles(t *testing.T) {
-	for _, kind := range []string{"socks", "http", "naive", "mieru", "tuic"} {
+	for _, kind := range []string{"socks", "http", "mixed", "naive", "mieru", "tuic"} {
 		u := User{Password: "password"}
 		if kind == "tuic" {
 			u = User{UUID: "uuid"}

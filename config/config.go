@@ -308,10 +308,7 @@ type User struct {
 	PSK            string      `yaml:"psk-file"`
 	Key            string      `yaml:"key-file"`
 	MaxConnections int         `yaml:"-"`
-	Rate           struct {
-		Upload   string `yaml:"upload"`
-		Download string `yaml:"download"`
-	} `yaml:"rate-limit"`
+	Rate           userRate    `yaml:"-"`
 }
 
 func (in Inbound) Active() bool { return in.Enabled == nil || *in.Enabled }

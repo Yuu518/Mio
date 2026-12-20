@@ -10,15 +10,121 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"mio/config"
+	"mio/protocol"
 	"mio/protocol/builtin"
 	"mio/protocol/testclient"
+	"mio/testutil"
 )
+
+func TestProxyInboundAuthentication(t *testing.T) {
+	for _, kind := range []string{"http", "socks", "mixed"} {
+		t.Run(kind, func(t *testing.T) { testProxyInboundAuthentication(t, kind) })
+	}
+}
+
+func testProxyInboundAuthentication(t *testing.T, kind string) {
+	base := `inbounds:
+  - name: local
+    type: ` + kind + `
+    listen: 127.0.0.1
+    port: 0
+`
+	dir := testutil.Dir(t)
+	cfg, err := config.Decode([]byte(base+`    username: alice
+    password: secret
+`), dir)
+	check(t, err)
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	addr := s.listeners[loopback].Addr().String()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.URL.Path)
+	})
+	plain := httptest.NewServer(handler)
+	defer plain.Close()
+	secure := httptest.NewTLSServer(handler)
+	defer secure.Close()
+	request := func(name, scheme string, user *url.Userinfo, target *httptest.Server, status int) {
+		t.Run(name, func(t *testing.T) {
+			tr := target.Client().Transport.(*http.Transport).Clone()
+			defer tr.CloseIdleConnections()
+			tr.Proxy = http.ProxyURL(&url.URL{Scheme: scheme, Host: addr, User: user})
+			client := http.Client{Transport: tr, Timeout: 3 * time.Second}
+			resp, err := client.Get(target.URL + "/" + name)
+			if status == 0 {
+				if err == nil || os.IsTimeout(err) {
+					t.Fatal("SOCKS5 accepted invalid credentials or stalled")
+				}
+				return
+			}
+			check(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			check(t, err)
+			if resp.StatusCode != status || status == http.StatusOK && string(body) != "/"+name {
+				t.Fatal(resp.Status, string(body))
+			}
+		})
+	}
+	valid := url.UserPassword("alice", "secret")
+	wrong := url.UserPassword("alice", "wrong")
+	if kind != "socks" {
+		request("http", "http", valid, plain, http.StatusOK)
+		request("connect", "http", valid, secure, http.StatusOK)
+		request("http-rejected", "http", wrong, plain, http.StatusProxyAuthRequired)
+	}
+	if kind != "http" {
+		request("socks5", "socks5", valid, plain, http.StatusOK)
+		request("socks5-rejected", "socks5", wrong, plain, 0)
+	}
+
+	anonymous, err := config.Decode([]byte(base), dir)
+	check(t, err)
+	check(t, s.Reload(anonymous))
+	if kind != "socks" {
+		request("http-anonymous", "http", nil, plain, http.StatusOK)
+		request("connect-anonymous", "http", nil, secure, http.StatusOK)
+	}
+	if kind != "http" {
+		request("socks5-anonymous", "socks5", nil, plain, http.StatusOK)
+	}
+
+	clientKind := kind
+	if clientKind == "mixed" {
+		clientKind = "socks"
+	}
+	adapter, err := builtin.Lookup(clientKind)
+	check(t, err)
+	client, err := adapter.(protocol.Connector).Client(config.Proxy{})
+	check(t, err)
+	c, err := net.DialTimeout("tcp", addr, time.Second)
+	check(t, err)
+	defer c.Close()
+	check(t, c.SetDeadline(time.Now().Add(3*time.Second)))
+	tunnel, err := client.TCP(c, echo(t))
+	check(t, err)
+	exchange(t, tunnel, []byte("anonymous"))
+	check(t, s.Reload(cfg))
+	if _, err := tunnel.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Fatal("anonymous connection survived authentication change")
+	}
+	if kind != "socks" {
+		request("http-auth-required", "http", nil, plain, http.StatusProxyAuthRequired)
+	}
+	if kind != "http" {
+		request("socks5-auth-required", "socks5", nil, plain, 0)
+	}
+}
 
 func TestAdditionalProtocols(t *testing.T) {
 	for _, kind := range []string{"vmess", "anytls", "http", "socks", "trojan", "naive", "mieru-tcp", "mieru-udp"} {

@@ -88,7 +88,7 @@ func TestAllLocalExamples(t *testing.T) {
 			}
 		}
 	}
-	if len(protocols) != 12 {
+	if len(protocols) != 13 || !protocols["mixed"] {
 		t.Fatalf("sample covered %d protocols", len(protocols))
 	}
 	check(t, Check(cfg, builtin.Lookup))
@@ -112,6 +112,7 @@ func TestInlineInboundCredentials(t *testing.T) {
 		{"mieru", "username: demo, password: " + password, "demo", password},
 		{"socks", "username: demo, password-file: user", "demo", uuid},
 		{"http", "username: demo, password: " + password, "demo", password},
+		{"mixed", "username: demo, password: " + password + tls, "demo", password},
 		{"naive", "username: demo, password: " + password + tls, "demo", password},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
