@@ -1,8 +1,8 @@
-# Mio Linux amd64 部署与恢复
+# Mio Linux 部署与恢复
 
 [文档首页](README.md) · [配置参考](configuration/index.md) · [更新与回退](#更新与回退) · [异常恢复与日志](#异常恢复与日志)
 
-先[准备配置](#准备配置)，再根据手里的文件选择部署方式。以下示例面向 Linux x86-64，运行服务器无需安装 Go。
+先[准备配置](#准备配置)，再根据手里的文件选择部署方式。单文件示例使用 Linux amd64，Docker 镜像支持 Linux amd64 和 arm64。运行服务器无需安装 Go。
 
 | 已有文件 | 部署方式 |
 | --- | --- |
@@ -60,12 +60,12 @@ sudo mioctl logs -n 50
 
 ## 使用 Docker
 
-只有推送 `vX.Y.Z` 格式的 Git 标签才会触发[发布工作流](../.github/workflows/docker.yml)。例如，推送 `v1.0.0` 后，工作流会用该标签指向的提交构建 Linux amd64 镜像。配置检查通过后，工作流将镜像推送到 GHCR，同时更新 `v1.0.0` 和 `latest` 两个镜像标签。
+推送 `vX.Y.Z` 格式的 Git 标签会触发[发布工作流](../.github/workflows/docker.yml)。工作流分别构建并检查 `linux/amd64` 和 `linux/arm64` 镜像，全部通过后将两个架构一起发布到 GHCR 的版本标签和 `latest`。Docker 会按宿主机架构选择镜像，无需在 Compose 中指定 `platform`。
 
 镜像默认以非 root 用户执行 `mio -D . run`。将配置和凭据放入宿主机的 `/opt/mio`，配置文件命名为 `config.yaml`。下面的示例使用当前用户的 UID 和 GID，需确保该用户能读取配置并写入状态目录。使用宿主机网络时，监听地址和端口直接作用于宿主机。
 
 ```bash
-image=ghcr.io/yuu518/mio:v1.0.0
+image=ghcr.io/yuu518/mio:latest
 docker run --rm --user "$(id -u):$(id -g)" -v /opt/mio:/opt/mio "$image" check
 docker run -d --name mio --network host --stop-timeout 60 \
   --user "$(id -u):$(id -g)" -v /opt/mio:/opt/mio "$image"

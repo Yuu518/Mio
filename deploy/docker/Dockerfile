@@ -1,6 +1,7 @@
 FROM gcr.io/distroless/static-debian13:nonroot
 
-COPY --chmod=0755 mio-linux-amd64 /usr/local/bin/mio
+ARG TARGETARCH
+COPY --chmod=0755 mio-linux-${TARGETARCH} /usr/local/bin/mio
 WORKDIR /opt/mio
 ENTRYPOINT ["/usr/local/bin/mio", "-D", "."]
 CMD ["run"]
