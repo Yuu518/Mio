@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -15,6 +16,65 @@ import (
 	"mio/config"
 	"mio/testutil"
 )
+
+func TestHelpAndVersion(t *testing.T) {
+	if args := os.Getenv("MIO_TEST_CLI"); args != "" {
+		os.Args = append([]string{"mio"}, strings.Fields(args)...)
+		main()
+		os.Exit(0)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := testutil.Dir(t)
+	invoke := func(args string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestHelpAndVersion$")
+		cmd.Env = append(os.Environ(), "MIO_TEST_CLI="+args)
+		cmd.Dir = dir
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || stderr.Len() != 0 {
+			t.Fatal(args, err, stderr.String())
+		}
+		return string(out)
+	}
+	version := invoke("--version")
+	for _, args := range []string{"-v", "check -v", "run --version", "-D missing -v"} {
+		if got := invoke(args); got != version {
+			t.Fatalf("%s: got %q, want %q", args, got, version)
+		}
+	}
+	for _, args := range []string{"-h", "--help", "check -h", "run --help", "-D missing run -h"} {
+		help := invoke(args)
+		header, _, _ := strings.Cut(help, "\n")
+		if !strings.HasPrefix(header, "Mio ") || len(strings.Fields(header)) != 2 || version != header+"\n" {
+			t.Fatal(args, header, version)
+		}
+		for _, want := range []string{
+			"Usage:", "Commands:", "  check ", "  run ",
+			"Options:", "-D <directory>", "-c <file>", "config.yaml", "-state-dir <directory>", "-systemd", "-v, --version", "-h, --help",
+			"Examples:", "mio check", "mio run",
+		} {
+			if !strings.Contains(help, want) {
+				t.Fatalf("%s: missing %q in %s", args, want, help)
+			}
+		}
+	}
+}
+
+func TestInvalidCommand(t *testing.T) {
+	for _, args := range [][]string{
+		nil, {"unknown"}, {"-unknown"}, {"run", "-unknown"}, {"check", "-c"},
+		{"-v", "unknown"}, {"run", "--version", "extra"}, {"--version=false"},
+	} {
+		if err := execute(args); err == nil || !strings.Contains(err.Error(), "mio -h") {
+			t.Fatal(args, err)
+		}
+	}
+}
 
 func TestCheckDoesNotStartService(t *testing.T) {
 	dir := testutil.Dir(t)
