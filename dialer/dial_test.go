@@ -187,19 +187,33 @@ func TestPreferredFamily(t *testing.T) {
 	}
 }
 
-func TestPreferredFamilyTimeout(t *testing.T) {
-	for _, slowDNS := range []bool{false, true} {
+func TestPreferredFamilyDelay(t *testing.T) {
+	for _, tc := range []struct {
+		concurrent                      bool
+		preferredDNS, fallbackDNS, want time.Duration
+	}{
+		{true, time.Second, 20 * time.Millisecond, 70 * time.Millisecond},
+		{false, time.Second, 0, 50 * time.Millisecond},
+		{true, 40 * time.Millisecond, 0, 340 * time.Millisecond},
+		{false, 40 * time.Millisecond, 0, 340 * time.Millisecond},
+		{true, 0, 120 * time.Millisecond, 300 * time.Millisecond},
+		{false, 0, 120 * time.Millisecond, 300 * time.Millisecond},
+		{true, 0, 400 * time.Millisecond, 400 * time.Millisecond},
+		{false, 0, 400 * time.Millisecond, 400 * time.Millisecond},
+	} {
 		synctest.Test(t, func(t *testing.T) {
-			d := Dialer{Timeout: time.Second, Strategy: config.PreferIPv6}
+			d := Dialer{Timeout: time.Second, Strategy: config.PreferIPv6, Concurrent: tc.concurrent}
 			d.Resolver = answers(func(ctx context.Context, v6 bool) []netip.Addr {
 				if !v6 {
+					time.Sleep(tc.fallbackDNS)
 					return []netip.Addr{netip.MustParseAddr("192.0.2.1")}
 				}
-				if slowDNS {
-					<-ctx.Done()
+				select {
+				case <-ctx.Done():
 					return nil
+				case <-time.After(tc.preferredDNS):
+					return []netip.Addr{netip.MustParseAddr("2001:db8::1")}
 				}
-				return []netip.Addr{netip.MustParseAddr("2001:db8::1")}
 			})
 			d.Connect = func(ctx context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
 				if dst.Addr().Is6() {
@@ -216,8 +230,55 @@ func TestPreferredFamilyTimeout(t *testing.T) {
 				t.Fatal(err)
 			}
 			conn.Close()
-			if elapsed := time.Since(start); elapsed != d.Timeout/2 {
-				t.Fatal("fallback after", elapsed)
+			if elapsed := time.Since(start); elapsed != tc.want {
+				t.Errorf("concurrent=%t preferred DNS %s, fallback DNS %s: fallback after %s, want %s", tc.concurrent, tc.preferredDNS, tc.fallbackDNS, elapsed, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreferredFamilyCompetition(t *testing.T) {
+	for _, tc := range []struct {
+		concurrent         bool
+		lookup, dial, want time.Duration
+		attempts           int
+	}{
+		{true, 0, 320 * time.Millisecond, 320 * time.Millisecond, 2},
+		{false, 0, 320 * time.Millisecond, 320 * time.Millisecond, 2},
+		{true, 70 * time.Millisecond, 10 * time.Millisecond, 80 * time.Millisecond, 2},
+		{false, 70 * time.Millisecond, 10 * time.Millisecond, 100 * time.Millisecond, 1},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			d := Dialer{Timeout: time.Second, Strategy: config.PreferIPv4, Concurrent: tc.concurrent}
+			d.Resolver = answers(func(_ context.Context, v6 bool) []netip.Addr {
+				if v6 {
+					return []netip.Addr{netip.MustParseAddr("2001:db8::1")}
+				}
+				time.Sleep(tc.lookup)
+				return []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+			})
+			start := time.Now()
+			d.Connect = func(ctx context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+				delay := 50 * time.Millisecond
+				if dst.Addr().Is4() {
+					delay = tc.dial
+				}
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(delay):
+					a, b := net.Pipe()
+					b.Close()
+					return a, nil
+				}
+			}
+			conn, out, err := d.DialResult(t.Context(), policy(t), route.Query{Domain: "dual.example", Port: 443, Network: "tcp"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			if elapsed := time.Since(start); elapsed != tc.want || out.Attempts != tc.attempts {
+				t.Fatalf("concurrent=%t: %d attempts in %s, want %d in %s", tc.concurrent, out.Attempts, elapsed, tc.attempts, tc.want)
 			}
 		})
 	}
@@ -296,7 +357,68 @@ func TestSocketBudgetDuringFanout(t *testing.T) {
 	}
 }
 
-func TestSerialFallback(t *testing.T) {
+func TestHappyEyeballs(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.1")
+	b := netip.MustParseAddr("192.0.2.2")
+	x := netip.MustParseAddr("2001:db8::1")
+	y := netip.MustParseAddr("2001:db8::2")
+	type launch struct {
+		ip netip.Addr
+		ms int64
+	}
+	for _, tc := range []struct {
+		strategy config.DialStrategy
+		fail     netip.Addr
+		want     []launch
+	}{
+		{config.PreferIPv4, netip.Addr{}, []launch{{a, 0}, {x, 300}, {b, 600}, {y, 900}}},
+		{config.PreferIPv6, netip.Addr{}, []launch{{x, 0}, {a, 300}, {y, 600}, {b, 900}}},
+		{"", netip.Addr{}, []launch{{x, 0}, {a, 300}, {y, 600}, {b, 900}}},
+		{config.OnlyIPv4, netip.Addr{}, []launch{{a, 0}, {b, 300}}},
+		{config.OnlyIPv6, netip.Addr{}, []launch{{x, 0}, {y, 300}}},
+		{config.PreferIPv4, x, []launch{{a, 0}, {x, 300}, {b, 320}, {y, 620}}},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			d := Dialer{Timeout: 2 * time.Second, Strategy: tc.strategy}
+			d.Resolver = answers(func(_ context.Context, v6 bool) []netip.Addr {
+				if v6 {
+					return []netip.Addr{x, y}
+				}
+				if tc.strategy == "" {
+					time.Sleep(10 * time.Millisecond)
+				}
+				return []netip.Addr{a, a, netip.MustParseAddr("127.0.0.1"), b}
+			})
+			start := time.Now()
+			var count atomic.Int64
+			d.Connect = func(ctx context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+				i := int(count.Add(1)) - 1
+				got := launch{dst.Addr(), time.Since(start).Milliseconds()}
+				if i >= len(tc.want) || got != tc.want[i] {
+					t.Errorf("%s: unexpected attempt %d: %+v, want %v", tc.strategy, i+1, got, tc.want)
+				}
+				if dst.Addr() == tc.fail {
+					time.Sleep(20 * time.Millisecond)
+					return nil, syscall.ECONNREFUSED
+				}
+				if i+1 < len(tc.want) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				c, peer := net.Pipe()
+				peer.Close()
+				return c, nil
+			}
+			conn, err := d.Dial(t.Context(), policy(t), route.Query{Domain: "dual.example", Port: 443, Network: "tcp"})
+			if err != nil {
+				t.Fatal(tc.strategy, err)
+			}
+			conn.Close()
+		})
+	}
+}
+
+func TestImmediateFallback(t *testing.T) {
 	d := Dialer{Timeout: time.Second}
 	d.Resolver = answers(func(_ context.Context, v6 bool) []netip.Addr {
 		if v6 {
@@ -449,7 +571,7 @@ func TestDialResult(t *testing.T) {
 	if err = l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"[41] [route] 127.0.0.1 match rule[0] reject", "match panel[0] using direct", "[41] [dial] failed", "reason=connection_refused", "attempt=2", "[41] [dial] connected"} {
+	for _, part := range []string{"[41] [route] 127.0.0.1 match rule[0] reject", "match panel[0] using direct", "[41] [dial] failed", "reason=connection_refused", "attempt=2", "mode=happy_eyeballs", "[41] [dial] connected"} {
 		if !strings.Contains(logs.String(), part) {
 			t.Fatal(part, logs.String())
 		}

@@ -16,6 +16,11 @@ import (
 	"mio/route"
 )
 
+const (
+	preferredDNSWait = 50 * time.Millisecond
+	dialInterval     = 300 * time.Millisecond
+)
+
 type Resolver interface {
 	Lookup(context.Context, string, bool) ([]netip.Addr, error)
 }
@@ -115,12 +120,40 @@ type attempt struct {
 	started  time.Time
 }
 
-func (a attempt) start(ctx context.Context, network string, concurrent bool) attempt {
+type attemptQueue struct {
+	ipv4, ipv6 []attempt
+	next6      bool
+}
+
+func (q *attemptQueue) add(a attempt) {
+	if a.addr.Addr().Is6() {
+		q.ipv6 = append(q.ipv6, a)
+	} else {
+		q.ipv4 = append(q.ipv4, a)
+	}
+}
+
+func (q *attemptQueue) empty() bool {
+	return len(q.ipv4) == 0 && len(q.ipv6) == 0
+}
+
+func (q *attemptQueue) take(concurrent bool) []attempt {
+	use6 := len(q.ipv4) == 0 || q.next6 && len(q.ipv6) > 0
+	q.next6 = !use6
+	family := &q.ipv4
+	if use6 {
+		family = &q.ipv6
+	}
+	attempts := *family
+	if !concurrent {
+		attempts = attempts[:1]
+	}
+	*family = (*family)[len(attempts):]
+	return attempts
+}
+
+func (a attempt) start(ctx context.Context, network, mode string) attempt {
 	if logging.DebugEnabled() {
-		mode := "serial"
-		if concurrent {
-			mode = "concurrent"
-		}
 		a.started = time.Now()
 		logging.FromContext(ctx).Debug("dial.connecting", slog.Int("attempt", a.number), slog.String("mode", mode), slog.String("network", network), slog.String("destination", a.addr.String()))
 	}
@@ -208,7 +241,7 @@ func (d Dialer) DialResult(ctx context.Context, t *route.Table, q route.Query) (
 		}
 		out.Attempts = 1
 		a := attempt{addr: netip.AddrPortFrom(q.IP.Unmap(), q.Port), decision: out.Decision, number: 1}
-		a = a.start(ctx, q.Network, false)
+		a = a.start(ctx, q.Network, "serial")
 		conn, err := dial(ctx, a)
 		if err == nil {
 			err = ctx.Err()
@@ -235,11 +268,9 @@ func (d Dialer) DialResult(ctx context.Context, t *route.Table, q route.Query) (
 	}
 	prefer6 := d.Strategy == config.PreferIPv6
 	prefer := prefer6 || d.Strategy == config.PreferIPv4
-	active := ctx
-	var cancelPreferred context.CancelCauseFunc
-	if prefer {
-		active, cancelPreferred = context.WithCancelCause(ctx)
-		defer cancelPreferred(nil)
+	mode := "happy_eyeballs"
+	if d.Concurrent {
+		mode = "concurrent"
 	}
 	batches := make(chan batch, 2)
 	pending := 0
@@ -248,70 +279,69 @@ func (d Dialer) DialResult(ctx context.Context, t *route.Table, q route.Query) (
 			continue
 		}
 		pending++
-		go func(ctx context.Context, batches chan<- batch) {
+		go func() {
 			ips, err := d.Resolver.Lookup(ctx, q.Domain, ipv6)
 			batches <- batch{ipv6, ips, err}
-		}(active, batches)
+		}()
 	}
 	out.Stage = "dns"
 	seen := make(map[netip.Addr]bool)
 	waitingForPreferred := prefer
-	var fallbackAt <-chan time.Time
-	var queued, fallback []attempt
+	queue := attemptQueue{next6: prefer6}
+	var delay <-chan time.Time
 	var dnsErr, dialErr error
 	var rejected route.Decision
 	results := make(chan result)
-	running := 0
-	for pending > 0 || running > 0 || len(queued) > 0 || len(fallback) > 0 {
-		if len(fallback) > 0 {
-			if !waitingForPreferred && running == 0 && len(queued) == 0 {
-				queued, fallback = fallback, nil
-				active, fallbackAt = ctx, nil
-			} else if fallbackAt == nil {
-				deadline, _ := ctx.Deadline()
-				fallbackAt = time.After(time.Until(deadline) / 2)
-			}
+	connect := func(a attempt) {
+		conn, err := dial(ctx, a)
+		if err != nil && conn != nil {
+			conn.Close()
+			conn = nil
 		}
-		for len(queued) > 0 && (d.Concurrent || running == 0) {
-			if err := ctx.Err(); err != nil {
-				return nil, out, err
+		select {
+		case results <- result{a, conn, err}:
+		case <-ctx.Done():
+			if conn != nil {
+				conn.Close()
 			}
-			a := queued[0]
-			queued = queued[1:]
-			running++
-			out.Attempts++
-			out.Stage = "dial"
-			out.Decision = a.decision
-			a.number = out.Attempts
-			a = a.start(ctx, q.Network, d.Concurrent)
-			go func(ctx context.Context, results chan<- result) {
-				conn, err := dial(ctx, a)
-				if err != nil && conn != nil {
-					conn.Close()
-					conn = nil
+			a.finish(ctx, nil, err, true)
+		}
+	}
+	running := 0
+	for pending > 0 || running > 0 || !queue.empty() {
+		for !queue.empty() && delay == nil {
+			if waitingForPreferred {
+				delay = time.After(preferredDNSWait)
+				break
+			}
+			attempts := queue.take(d.Concurrent)
+			stagger := !d.Concurrent || prefer && attempts[0].addr.Addr().Is6() == prefer6
+			if stagger && (!queue.empty() || pending > 0) {
+				delay = time.After(dialInterval)
+			}
+			for _, a := range attempts {
+				if err := ctx.Err(); err != nil {
+					return nil, out, err
 				}
-				select {
-				case results <- result{a, conn, err}:
-				case <-ctx.Done():
-					if conn != nil {
-						conn.Close()
-					}
-					a.finish(ctx, nil, err, true)
-				}
-			}(active, results)
+				running++
+				out.Attempts++
+				out.Stage = "dial"
+				out.Decision = a.decision
+				a.number = out.Attempts
+				go connect(a.start(ctx, q.Network, mode))
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return nil, out, ctx.Err()
-		case <-fallbackAt:
-			cancelPreferred(context.DeadlineExceeded)
-			batches, results = nil, make(chan result)
-			pending, running = 0, 0
-			waitingForPreferred, queued = false, nil
+		case <-delay:
+			delay = nil
+			waitingForPreferred = false
 		case b := <-batches:
 			pending--
-			if b.ipv6 == prefer6 {
+			if waitingForPreferred && b.ipv6 == prefer6 {
 				waitingForPreferred = false
+				delay = nil
 			}
 			if b.err != nil && logging.Reason(b.err) != "no_records" && (dnsErr == nil || logging.Reason(b.err) == "timeout") {
 				dnsErr = b.err
@@ -330,12 +360,7 @@ func (d Dialer) DialResult(ctx context.Context, t *route.Table, q route.Query) (
 					out.Rejected++
 					continue
 				}
-				a := attempt{addr: netip.AddrPortFrom(ip, q.Port), decision: match}
-				if prefer && ip.Is6() != prefer6 {
-					fallback = append(fallback, a)
-				} else {
-					queued = append(queued, a)
-				}
+				queue.add(attempt{addr: netip.AddrPortFrom(ip, q.Port), decision: match})
 			}
 		case r := <-results:
 			running--
@@ -351,6 +376,9 @@ func (d Dialer) DialResult(ctx context.Context, t *route.Table, q route.Query) (
 			if r.conn != nil {
 				cancel(errWinner)
 				return r.conn, out, nil
+			}
+			if !d.Concurrent || running == 0 {
+				delay = nil
 			}
 			if r.err != nil && !errors.Is(r.err, context.Canceled) {
 				dialErr = r.err

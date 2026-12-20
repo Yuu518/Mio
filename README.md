@@ -70,8 +70,8 @@ inbounds:
 - [本地入站](docs/configuration/inbound/index.md#type)列出各协议的监听方式和用户凭据。面板下发的节点另见 [XBoard 配置](docs/configuration/panel/index.md)和[证书授权](docs/configuration/panel/tls.md)。Snell 使用 [reF1nd-main](https://github.com/reF1nd/sing-snell/tree/reF1nd-main) 的 `b932e92962e3`。
 - 默认允许协议支持的 TCP 和 UDP 转发。UDP 每个会话最多同时连接 32 个目标。全局会话、套接字、来源 IP、用户和返回队列有独立约束。监听端口使用的传输协议取决于入站类型。
 - `dns.servers` 支持 `udp://`、`tcp://`、`tls://`、`https://`、`h3://`、`quic://` 简写。未指定上游时代理域名使用系统解析器，独立 DNS 监听需配置上游。内存缓存按记录 TTL 主动过期，使用负缓存时受 `negative-ttl-max` 限制。
-- [`route.strategy`](docs/configuration/route/index.md#strategy) 控制 TCP 和 UDP 出站的地址族偏好。省略时并发查询 A 和 AAAA，无固定偏好。可选 `prefer-ipv4`、`prefer-ipv6`、`only-ipv4`、`only-ipv6`。
-- `route.concurrent-dial` 默认开启，首个成功连接接收业务数据。指定优先级时只在同一地址族内并发拨号。设为 `false` 后逐个拨号。`route.dial-timeout` 默认 5 秒，涵盖解析和所有拨号尝试。路由支持域名、后缀、关键词、正则、IP 和来源网段、端口、用户和入站匹配，以及直连、拒绝和绑定源地址的具名直连出口。
+- [`route.strategy`](docs/configuration/route/index.md#strategy) 控制 TCP 和 UDP 出站的地址族偏好。省略时并发查询 A 和 AAAA，无固定偏好。可选 `prefer-ipv4`、`prefer-ipv6`、`only-ipv4`、`only-ipv6`。使用 `prefer-*` 时，若备用地址先返回，Mio 最多再等首选查询 50ms。
+- [`route.concurrent-dial`](docs/configuration/route/index.md#concurrent-dial) 默认开启，同一地址族的可用地址同时拨号。设为 `false` 后使用 Happy Eyeballs，每隔 300ms 交替尝试 IPv4 和 IPv6，失败时立即尝试下一个可用地址。两种模式都保留已发起的尝试，首个成功的连接获胜。`route.dial-timeout` 默认 5 秒，涵盖解析和所有拨号尝试。路由支持域名、后缀、关键词、正则、IP 和来源网段、端口、用户和入站匹配，以及直连、拒绝和绑定源地址的具名直连出口。
 - `route.block-bittorrent` 默认关闭。开启后拦截 TCP 明文 BT 握手、UDP Tracker 连接请求、常见 uTP 建连包和 DHT 查询，识别范围见 [BitTorrent 拦截](docs/configuration/route/index.md#block-bittorrent)。
 - 修改 YAML 或本地用户凭据后需要重启。Mio 每 2 秒检查运行中使用的 TLS 证书链和配套私钥，验证通过后供新握手使用。[规则集内容](docs/configuration/route/rule-set.md)和 [XBoard 数据](docs/configuration/panel/sync.md)各自独立更新。
 - TCP 转发每个方向从 8 KiB 开始，累计传输 64 KiB 后按预算尝试升级到 64 KiB。写入原生 TCP 连接且没有限速的方向，在此后再传输 512 KiB 且单次读取至少 32 KiB 时，可升级到 128 KiB。写入协议封装连接时最多使用 64 KiB。

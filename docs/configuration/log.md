@@ -89,7 +89,7 @@ log:
 
 临时设置 `level: debug`，[检查配置并重启](index.md#生效方式)后复现问题。先从结果行找到连接 ID，再筛选同一 ID 的事件。使用 systemd 时可参考[日志筛选命令](../linux.md#异常恢复与日志)。
 
-下列 `debug` 节选显示同一条连接的两次串行拨号。首个地址拒绝连接，第二个成功，因此只出现一条 `INFO` 成功摘要。用户直接请求 IP 时跳过 DNS。Unix 套接字记录 `transport=unix`，没有可用来源时省略来源地址。
+下列 `debug` 节选显示 [Happy Eyeballs](route/index.md#concurrent-dial) 的两次拨号。首个地址拒绝连接后，Mio 立即尝试第二个地址，无需等满 300ms。第二次拨号成功，因此只出现一条 `INFO` 成功摘要。用户直接请求 IP 时跳过 DNS。Unix 套接字记录 `transport=unix`，没有可用来源时省略来源地址。
 
 ```text
 09:32:01.000 DEBUG [123456] [inbound] main-1 shadowsocks connection from 192.0.2.8:51002
@@ -99,7 +99,7 @@ log:
 09:32:01.003 DEBUG [123456] [route] 203.0.113.21 match final using direct
 09:32:01.005 DEBUG [123456] [DNS] upstream (2ms) server=0 transport=https rcode=NOERROR answers=0 domain=www.example.com type=AAAA query=q92
 09:32:01.010 DEBUG [123456] [dial] failed 203.0.113.20:443 (7ms) attempt=1 reason=connection_refused
-09:32:01.010 DEBUG [123456] [dial] connecting 203.0.113.21:443 network=tcp attempt=2 mode=serial
+09:32:01.010 DEBUG [123456] [dial] connecting 203.0.113.21:443 network=tcp attempt=2 mode=happy_eyeballs
 09:32:01.029 DEBUG [123456] [dial] connected 203.0.113.21:443 (19ms) attempt=2 local=192.0.2.9:49160
 09:32:01.029 INFO [123456] [TCP] main-1 user=42 --> www.example.com:443 match final using direct (29ms)
 09:32:01.211 DEBUG [123456] [TCP] closed (211ms) upload_bytes=824 download_bytes=16384 reason=eof

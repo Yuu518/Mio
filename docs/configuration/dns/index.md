@@ -44,6 +44,8 @@ dns:
 
 单次查询超时，默认 `3s`，范围 `1ms` 到 `24h`。代理请求还受 [`route.dial-timeout`](../route/index.md#dial-timeout) 的总时限约束。
 
+使用 [`route.strategy`](../route/index.md#strategy) 的 `prefer-*` 策略时，备用地址先可用，Mio 最多再等首选查询 50ms 就开始拨号。该等待时间不改变单次 DNS 查询的超时。
+
 ### listener
 
 | 字段 | 默认值 | 说明 |
