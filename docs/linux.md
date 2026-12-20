@@ -21,6 +21,19 @@ DNS 示例监听 `127.0.0.1:5354`，运行后状态库写入 `configs/data/state
 - [本地入站](../configs/local.yaml) 需要 PEM 证书链、私钥和 UUID。[完整示例](../configs/full.yaml) 还引用 `rules/blocked.txt`，请将[规则文件](../configs/rules/blocked.txt)放到工作目录的对应位置。
 - **默认 `route.final` 为 `direct`。** 公网、私网、回环和 Tailscale 都使用相同路由。仅允许指定服务时，请配置 `route.rules` 并将 `route.final` 设为 `reject`。详见[配置参考](configuration.md)。
 
+## 使用 Docker
+
+只有推送 `vX.Y.Z` 格式的 Git 标签才会触发[发布工作流](../.github/workflows/docker.yml)。例如，推送 `v1.0.0` 后，工作流会用该标签指向的提交构建 Linux amd64 镜像。配置检查通过后，工作流将镜像推送到 GHCR，同时更新 `v1.0.0` 和 `latest` 两个镜像标签。
+
+镜像默认以非 root 用户执行 `mio -D . run`。将配置和凭据放入宿主机的 `/opt/mio`，配置文件命名为 `config.yaml`。下面的示例使用当前用户的 UID 和 GID，需确保该用户能读取配置并写入状态目录。使用宿主机网络时，监听地址和端口直接作用于宿主机。
+
+```bash
+image=ghcr.io/yuu518/mio:v1.0.0
+docker run --rm --user "$(id -u):$(id -g)" -v /opt/mio:/opt/mio "$image" check
+docker run -d --name mio --network host --stop-timeout 60 \
+  --user "$(id -u):$(id -g)" -v /opt/mio:/opt/mio "$image"
+```
+
 ## 使用 systemd
 
 以下步骤用于全新安装。已有 `mio` 用户、单元或安装脚本管理的符号链接时，请先核对现有布局。不要直接覆盖指向旧版本目录的链接。将已填写的配置保存为 `node.yaml`，并准备好所需文件。

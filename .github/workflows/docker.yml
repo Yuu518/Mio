@@ -1,0 +1,65 @@
+name: Publish Docker image
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_name }}
+      GOPATH: ${{ github.workspace }}/.build-deps/gopath
+      GOMODCACHE: ${{ github.workspace }}/.build-deps/gomod
+      GOCACHE: ${{ github.workspace }}/.build-deps/gocache
+    steps:
+      - name: Set image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.mod
+            go.sum
+
+      - name: Build Mio
+        run: |
+          export GOTMPDIR="$PWD/.build-deps/tmp"
+          export TMPDIR="$GOTMPDIR"
+          mkdir -p "$GOTMPDIR" dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -mod=readonly -trimpath -ldflags="-s -w" -o dist/mio-linux-amd64 ./cmd/mio
+
+      - name: Build and check image
+        run: |
+          docker build --platform linux/amd64 --file deploy/docker/Dockerfile \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" dist
+          docker run --rm --network none --tmpfs /opt/mio/data:mode=1777 \
+            --mount "type=bind,src=$PWD/configs/dns.yaml,dst=/opt/mio/config.yaml,readonly" \
+            "$IMAGE:$VERSION" check
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        run: |
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"
