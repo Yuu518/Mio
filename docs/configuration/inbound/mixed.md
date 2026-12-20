@@ -46,6 +46,10 @@ inbounds:
 
 用户名与密码各限 1 到 255 字节。需要多个账号时改用 [`users` 列表](../shared/user.md#多用户结构)。列表不能为空，每项都需要用户名和密码。
 
+### network
+
+只允许访问 TCP 目标时，设置 `network: [tcp]`。允许 UDP 时，SOCKS5 客户端通过 UDP ASSOCIATE 协商[单独的 UDP 中继端口](socks.md#network)。
+
 ### certificate 和 private-key
 
 可选。配置后，HTTP 和 SOCKS5 客户端都必须先与 Mio 建立 TLS 连接。
