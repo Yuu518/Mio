@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mio/adapter/sip003"
+	"mio/bittorrent"
 	"mio/logging"
 	"mio/protocol"
 	"mio/relay"
@@ -93,12 +94,16 @@ func (s *Server) host(addr string, service *protocol.Server) protocol.Host {
 				f.end()
 				return nil, err
 			}
-			return relay.Meter(f.ctx, c, f.counter, f.a.owner.bandwidth, s.cfg.Timeouts.Idle, func(total relay.Totals, err error) {
+			c = relay.Meter(f.ctx, c, f.counter, f.a.owner.bandwidth, s.cfg.Timeouts.Idle, func(total relay.Totals, err error) {
 				if logging.DebugEnabled() {
 					f.log.closed("tcp", total.Upload, total.Download, logging.Reason(err))
 				}
 				f.end()
-			}), nil
+			})
+			if s.current.Load().blockBitTorrent {
+				c = bittorrent.GuardWrites(c)
+			}
+			return c, nil
 		},
 		UDP: func(identity string, ip netip.Addr) (protocol.Datagrams, error) {
 			f, err := s.authenticated(addr, identity, ip, "udp")

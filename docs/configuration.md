@@ -12,6 +12,7 @@
 | --- | --- |
 | `inbounds` | 本地用户、限速、证书和常规监听变更可热重载。同端口变更 QUIC 参数、XHTTP、mKCP 或插件可能需要重启 |
 | `route.rules`、`route.rule-sets`、`route.final`、`route.concurrent-dial`、`outbounds` | 可热重载。新连接按更新后的路由选择出口 |
+| `route.block-bittorrent` | 可热重载。对新建 TCP 连接和后续发出的 UDP 包生效 |
 | `log.level` | 可热重载。其他日志设置需要重启 |
 | `route.dial-timeout`、`timeouts`、`limits`、`state`、`dns`、`panels` | 重启后生效 |
 
@@ -184,12 +185,19 @@ panels:
 | `dns.cache.prefetch` | `enabled` 默认关闭，`remaining-ttl-ratio` 默认 `0.1`，`domains` 默认空，`jitter` 默认 `2s`，`retry-interval` 默认 `30s` |
 | `dns.cache.optimistic` | `enabled` 默认关闭，`max-stale` 默认 `5m`，`retry-interval` 默认 `30s` |
 | `route.concurrent-dial`、`dial-timeout` | 并发拨号默认开启。关闭后逐个拨号。解析和所有候选共享 `5s` 总时限 |
+| `route.block-bittorrent` | 默认关闭。开启后在本地入站和面板节点拦截可识别的 BitTorrent 流量 |
 | `route.rule-sets[]` | 指定 `name`、`type` 和 `format`。`local` 用 `path`，`remote` 用 HTTPS `url`，`update-interval` 默认 `24h`。格式包括 `domain`、`domain-suffix`、`ip-cidr`、`yaml` |
 | `route.rules[]` | 按顺序首条命中生效。每项指定 `action` 为 `direct` 或 `reject`，或用 `outbound` 引用出口，二选一 |
 | `route.final` | 未命中时默认 `direct`，也可选择 `reject` 或具名出口 |
 | `outbounds[]` | 本地可定义具名直连出口，需要 `name`、`type: direct` 和本机可用的 `bind-address` |
 
 规则的 `domain`、`domain-suffix`、`domain-keyword`、`domain-regex`、`ip-cidr`、`source-ip-cidr`、`port`、`user`、`rule-set` 使用列表。`inbound`、`protocol`、`network` 为单值。同一条件内任一值匹配即可，不同条件同时满足才命中。独立 DNS 监听不携带代理用户身份。
+
+开启 `block-bittorrent` 后，TCP 仍按路由连接目标，在首次上传时检查明文握手。前缀不匹配就立即放行。只有前缀匹配且不足 20 字节时才等待后续数据，最多等待 `300ms`。超时后先转发已收到的前缀，如果后续数据补齐了 BT 握手，仍会断开连接。
+
+UDP 在打开或复用目标套接字前逐包检查，丢弃 UDP Tracker 连接请求、常见 uTP 建连包、以明文 BT 握手开头的 uTP 数据包和 DHT 的 `ping`、`find_node`、`get_peers`、`announce_peer` 查询。同一会话的其他数据包仍可转发。
+
+该开关不依赖端口或域名。加密或混淆的 TCP 握手、HTTP 和 HTTPS Tracker 请求以及已建立的 uTP 会话可能继续通过。可配合域名规则集拒绝已知 Tracker。
 
 **默认直连也适用于本机回环、私网和 Tailscale 地址。** 客户端指定的目标 IP 和域名解析出的每个候选 IP 都按路由判断。未指定地址、组播、链路本地和带区域标识的地址仍会被拒绝。以下片段只放行指定用户到一台 Tailscale 设备的 TCP 443，其他目标包括公网都拒绝。机器本身还需具备访问该设备的网络路径。
 

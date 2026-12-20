@@ -69,6 +69,7 @@ inbounds:
 - 默认允许协议支持的 TCP 和 UDP 转发。UDP 每个会话最多同时连接 32 个目标。全局会话、套接字、来源 IP、用户和返回队列有独立约束。监听端口使用的传输协议取决于入站类型。
 - `dns.servers` 支持 `udp://`、`tcp://`、`tls://`、`https://`、`h3://`、`quic://` 简写。未指定上游时代理域名使用系统解析器，独立 DNS 监听需配置上游。内存缓存按记录 TTL 主动过期，使用负缓存时受 `negative-ttl-max` 限制。
 - `route.concurrent-dial` 默认开启。`route.dial-timeout` 默认 5 秒，涵盖解析和所有拨号尝试。A 和 AAAA 分别返回后，去重并按规则筛选目标地址，首个成功连接接收业务数据。设为 false 后按地址逐个拨号。路由支持域名、后缀、关键词、正则、IP 和来源网段、端口、用户和入站匹配，以及直连、拒绝和绑定源地址的具名直连出口。
+- `route.block-bittorrent` 默认关闭。开启后拦截 TCP 明文 BT 握手、UDP Tracker 连接请求、常见 uTP 建连包和 DHT 查询，识别范围见[配置参考](docs/configuration.md)。
 - 每两秒检查 YAML 和启用的本地凭据文件的时间戳及大小。准备失败保留原配置。可以更新本地监听器、用户、限速、证书、路由和并发拨号设置。改密及撤销会关闭该用户的连接。`log.level` 可以热重载。修改其他日志设置、全局资源限制、超时、状态库设置、DNS 与面板接入参数需要重启。
 - TCP 转发每个方向从 8 KiB 开始，累计传输 64 KiB 后按预算尝试升级到 64 KiB。写入原生 TCP 连接且没有限速的方向，在此后再传输 512 KiB 且单次读取至少 32 KiB 时，可升级到 128 KiB。写入协议封装连接时最多使用 64 KiB。
 - `limits.buffers.tcp-relay` 限制活动 TCP 缓冲，至少覆盖每条流 16 KiB。TCP 与 UDP 共用 `limits.buffers.idle` 限制闲置缓冲。UDP 回包按缓冲容量占用 `limits.buffers.udp-queue`。协议库、内核缓冲和用户表另占内存。

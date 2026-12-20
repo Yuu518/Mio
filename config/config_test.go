@@ -63,11 +63,11 @@ route:
 func TestStrictDefaults(t *testing.T) {
 	const sample = "inbounds: [{name: a, listen: '127.0.0.1', port: 1, type: snell, version: 6, auth: single-psk, users: [{id: 1, psk-file: test}]}]\n"
 	c, err := Decode([]byte(sample), ".")
-	if err != nil || !c.Route.Concurrent || c.Route.Final != "direct" || c.Route.DialTimeout != 5*time.Second || c.State.StoreDNS.Enabled || c.DNS.Cache.Optimistic.Enabled || c.DNS.Cache.Prefetch.Enabled {
+	if err != nil || !c.Route.Concurrent || c.Route.BlockBitTorrent || c.Route.Final != "direct" || c.Route.DialTimeout != 5*time.Second || c.State.StoreDNS.Enabled || c.DNS.Cache.Optimistic.Enabled || c.DNS.Cache.Prefetch.Enabled {
 		t.Fatal(c, err)
 	}
-	c, err = Decode([]byte(sample+"route: {concurrent-dial: false}"), ".")
-	if err != nil || c.Route.Concurrent {
+	c, err = Decode([]byte(sample+"route: {concurrent-dial: false, block-bittorrent: true}"), ".")
+	if err != nil || c.Route.Concurrent || !c.Route.BlockBitTorrent {
 		t.Fatal(err)
 	}
 	for _, suffix := range []string{"reload: true", "dns: {cache: {prefetch: {enabled: true}}}", "dns: {cache: {optimistic: {max-stale: 0s}}}", "dns: {cache: {prefetch: {remaining-ttl-ratio: .nan}}}", "egress: {concurrent_dial: true}", "limits: {max-connections: -1}", "version: 1", "---\nversion: 2", "timeouts: {connect: 0s}", "panels: [{}]"} {

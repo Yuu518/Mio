@@ -45,11 +45,12 @@ type Config struct {
 	} `yaml:"timeouts"`
 	DNS   DNS `yaml:"dns"`
 	Route struct {
-		Concurrent  bool          `yaml:"concurrent-dial"`
-		DialTimeout time.Duration `yaml:"dial-timeout"`
-		Sets        []RuleSet     `yaml:"rule-sets"`
-		Rules       []Rule        `yaml:"rules"`
-		Final       string        `yaml:"final"`
+		Concurrent      bool          `yaml:"concurrent-dial"`
+		BlockBitTorrent bool          `yaml:"block-bittorrent"`
+		DialTimeout     time.Duration `yaml:"dial-timeout"`
+		Sets            []RuleSet     `yaml:"rule-sets"`
+		Rules           []Rule        `yaml:"rules"`
+		Final           string        `yaml:"final"`
 	} `yaml:"route"`
 	Outbounds []Outbound `yaml:"outbounds"`
 	Inbounds  []Inbound  `yaml:"-"`

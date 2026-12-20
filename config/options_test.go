@@ -37,6 +37,7 @@ func TestConfigurationPaths(t *testing.T) {
 		{"route: {dial-timeout: true}", "route.dial-timeout"},
 		{"route: {final: direct, final: reject}", "route.final"},
 		{"route: {concurrent-dial: yes}", "route.concurrent-dial"},
+		{"route: {block-bittorrent: yes}", "route.block-bittorrent"},
 		{"route: {rules: [{port: [1, 65536]}]}", "route.rules[0].port[1]"},
 		{"state: {store-dns: {enabled: null}}", "state.store-dns.enabled"},
 		{"limits: {relay-buffer-budget: 64MiB}", "limits.relay-buffer-budget"},

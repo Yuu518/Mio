@@ -378,6 +378,7 @@ dns:
 
 route:
   concurrent-dial: true
+  block-bittorrent: false
   dial-timeout: 5s
   rule-sets:
     - name: blocked

@@ -74,10 +74,11 @@ type node struct {
 }
 
 type plan struct {
-	nodes      map[string]*node
-	sockets    map[string]string
-	table      *route.Table
-	concurrent bool
+	nodes           map[string]*node
+	sockets         map[string]string
+	table           *route.Table
+	concurrent      bool
+	blockBitTorrent bool
 }
 
 type dnsRule struct {
@@ -129,7 +130,7 @@ func build(c config.Config, previous *plan, lookup protocol.Lookup) (*plan, erro
 	if err != nil {
 		return nil, err
 	}
-	p := &plan{nodes: make(map[string]*node), table: table, concurrent: c.Route.Concurrent}
+	p := &plan{nodes: make(map[string]*node), table: table, concurrent: c.Route.Concurrent, blockBitTorrent: c.Route.BlockBitTorrent}
 	for _, in := range c.Inbounds {
 		if !in.Active() {
 			continue

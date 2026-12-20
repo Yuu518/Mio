@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mio/bittorrent"
 	"mio/config"
 	"mio/dialer"
 	"mio/logging"
@@ -255,6 +256,9 @@ func (a *association) WriteTo(buf []byte, address string) (int, error) {
 	defer a.workers.Done()
 	if len(buf) > 65507 {
 		return 0, io.ErrShortBuffer
+	}
+	if a.a.server.current.Load().blockBitTorrent && bittorrent.Packet(buf) {
+		return 0, dialer.ErrRejected
 	}
 	p, err := a.open(address)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 
 	"mio/accounting"
 	"mio/adapter/h2"
+	"mio/bittorrent"
 	"mio/config"
 	"mio/dialer"
 	"mio/logging"
@@ -237,6 +238,9 @@ func (f *flow) relay(local net.Conn, dst protocol.Destination) error {
 		return err
 	}
 	s := f.a.server
+	if s.current.Load().blockBitTorrent {
+		local = bittorrent.GuardReads(local)
+	}
 	var total relay.Totals
 	err = s.buffers.Transfer(f.ctx, local, remote, f.counter, f.a.owner.bandwidth, s.cfg.Timeouts.Idle, s.cfg.Timeouts.HalfClose, &total)
 	if logging.DebugEnabled() {

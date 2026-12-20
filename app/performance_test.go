@@ -18,7 +18,7 @@ import (
 	"mio/testutil"
 )
 
-func benchmarkServer(b *testing.B) *Server {
+func benchmarkServer(b *testing.B, blockBitTorrent bool) *Server {
 	b.Helper()
 	dir := testutil.Dir(b)
 	cfg, err := config.Decode([]byte("dns:\n  servers: [udp://127.0.0.1:53]\n  listener: {enabled: true, listen: '127.0.0.1:0'}\n"), dir)
@@ -26,6 +26,7 @@ func benchmarkServer(b *testing.B) *Server {
 		b.Fatal(err)
 	}
 	cfg.DNS.Listener.Enabled = false
+	cfg.Route.BlockBitTorrent = blockBitTorrent
 	cfg.State.Path = filepath.Join(dir, "bench.db")
 	cfg.State.Checkpoint = time.Hour
 	s, err := Start(cfg, builtin.Lookup)
@@ -50,7 +51,7 @@ func benchmarkServer(b *testing.B) *Server {
 }
 
 func BenchmarkFlowChurn(b *testing.B) {
-	s := benchmarkServer(b)
+	s := benchmarkServer(b, false)
 	var start atomic.Int64
 	source := netip.MustParseAddr("192.0.2.10")
 	b.ReportAllocs()
@@ -71,7 +72,11 @@ func BenchmarkFlowChurn(b *testing.B) {
 }
 
 func BenchmarkUDPReply(b *testing.B) {
-	s := benchmarkServer(b)
+	benchmarkUDPReply(b, false)
+}
+
+func benchmarkUDPReply(b *testing.B, blockBitTorrent bool) {
+	s := benchmarkServer(b, blockBitTorrent)
 	dst, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		b.Fatal(err)
@@ -119,12 +124,19 @@ func BenchmarkUDPReply(b *testing.B) {
 }
 
 func BenchmarkSnellRelay(b *testing.B) {
-	b.Run("upload", func(b *testing.B) { benchmarkSnellDirection(b, 256<<10, 1) })
-	b.Run("download", func(b *testing.B) { benchmarkSnellDirection(b, 1, 256<<10) })
+	b.Run("upload", func(b *testing.B) { benchmarkSnellDirection(b, 256<<10, 1, false) })
+	b.Run("download", func(b *testing.B) { benchmarkSnellDirection(b, 1, 256<<10, false) })
 }
 
-func benchmarkSnellDirection(b *testing.B, upload, download int) {
+func BenchmarkBlockBitTorrent(b *testing.B) {
+	b.Run("udp", func(b *testing.B) { benchmarkUDPReply(b, true) })
+	b.Run("upload", func(b *testing.B) { benchmarkSnellDirection(b, 256<<10, 1, true) })
+	b.Run("download", func(b *testing.B) { benchmarkSnellDirection(b, 1, 256<<10, true) })
+}
+
+func benchmarkSnellDirection(b *testing.B, upload, download int, blockBitTorrent bool) {
 	cfg, _ := fixture(b, "snell6")
+	cfg.Route.BlockBitTorrent = blockBitTorrent
 	cfg.Timeouts.Handshake = 10 * time.Second
 	s, err := Start(cfg, builtin.Lookup)
 	check(b, err)
