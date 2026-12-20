@@ -77,7 +77,7 @@ func TestAllLocalExamples(t *testing.T) {
 			for _, file := range []string{u.UserKey, u.PSK, u.UUID, u.Username, u.Password} {
 				if file != "" {
 					value := testUUID
-					if u.ID == 1002 {
+					if u.Name == "bob" {
 						value = "9999d55e-43d7-4017-9a63-8c9a919089c0"
 					}
 					if file != u.UUID {
@@ -116,7 +116,7 @@ func TestInlineInboundCredentials(t *testing.T) {
 		{"naive", "username: demo, password: " + password + tls, "demo", password},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			raw := "inbounds: [{name: test, type: " + tc.kind + ", listen: '::', port: 8388, id: 7, " + tc.fields + "}]"
+			raw := "inbounds: [{name: test, type: " + tc.kind + ", listen: '::', port: 8388, " + tc.fields + "}]"
 			c, err := config.Decode([]byte(raw), dir)
 			check(t, err)
 			check(t, Check(c, builtin.Lookup))
@@ -124,7 +124,7 @@ func TestInlineInboundCredentials(t *testing.T) {
 			check(t, err)
 			cred, err := adapter.Read(c.Inbounds[0])
 			check(t, err)
-			if entry := cred.Entry(7); entry.Key != tc.key || entry.Secret != tc.secret {
+			if entry := cred.Entry(c.Inbounds[0].Users[0].ID); entry.Key != tc.key || entry.Secret != tc.secret {
 				t.Fatal("unexpected credentials")
 			}
 			data, err := json.Marshal(c.Inbounds)

@@ -11,5 +11,6 @@ inbounds:
     port: 9443
     certificate: tls/fullchain.pem
     private-key: tls/privkey.pem
-    id: 1001
-    uuid-file: secrets/vless-1001
+    users:
+      - name: alice
+        uuid-file: secrets/vless-1001

@@ -118,7 +118,7 @@ inbounds:
 		if err = os.WriteFile(filepath.Join(dir, name), []byte(s.secret(kind, id)), 0600); err != nil {
 			return zero, nil, err
 		}
-		fmt.Fprintf(&text, "      - id: %d\n        %s: %s\n", id, field, name)
+		fmt.Fprintf(&text, "      - name: %s\n        %s: %s\n", name, field, name)
 	}
 	cfg, err := config.Decode([]byte(text.String()), dir)
 	return cfg, cert, err
@@ -203,7 +203,7 @@ func (s settings) serve(ctx context.Context, dir string, p stage, log *setupLog)
 			return t, err
 		}
 		for i := range t {
-			t[i].Up, t[i].Down, err = store.Usage("lab", int64(i+1))
+			t[i].Up, t[i].Down, err = store.Usage("lab", cfg.Inbounds[0].Users[i].ID)
 			if err != nil {
 				break
 			}

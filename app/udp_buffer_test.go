@@ -61,7 +61,7 @@ func TestUDPBufferLifetime(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, packetKey{}, packetOrigin{s, loopback, s.current.Load().nodes[loopback].serve})
-	check(t, handlePacket(ctx, 7, netip.MustParseAddr("192.0.2.7"), local))
+	check(t, handlePacket(ctx, cfg.Inbounds[0].Users[0].ID, netip.MustParseAddr("192.0.2.7"), local))
 	if local.reply != "good" || local.packets[0].releases != 1 || local.packets[1].releases != 1 {
 		t.Fatal(local.reply, local.packets[0].releases, local.packets[1].releases)
 	}
@@ -69,7 +69,7 @@ func TestUDPBufferLifetime(t *testing.T) {
 		t.Fatal("unreleased response")
 	}
 	check(t, s.store.Checkpoint())
-	up, down, err := s.store.Usage("test", 7)
+	up, down, err := s.store.Usage("test", cfg.Inbounds[0].Users[0].ID)
 	check(t, err)
 	if up != 4 || down != 4 {
 		t.Fatal(up, down)

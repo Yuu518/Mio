@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"slices"
 
 	"mio/config"
 	"mio/panel/xboard"
@@ -11,6 +13,32 @@ import (
 	"mio/relay"
 	"mio/userindex"
 )
+
+func resolveMixedUsers(in *config.Inbound) error {
+	if in.Protocol != "mixed" {
+		return nil
+	}
+	cloned := false
+	for i, u := range in.Users {
+		if u.Username == "" {
+			continue
+		}
+		name, err := protocol.ReadSecret(u.Username)
+		if err == nil {
+			err = u.SetLocalName(name)
+		}
+		if err != nil {
+			return fmt.Errorf("users[%d].username-file: %w", i, err)
+		}
+		if !cloned {
+			in.Users = slices.Clone(in.Users)
+			cloned = true
+		}
+		u.Inline.Username, u.Username = name, ""
+		in.Users[i] = u
+	}
+	return nil
+}
 
 func (n *node) prepareUsers(in config.Inbound, cred protocol.Credentials, old *node) error {
 	var previous userindex.Index[int64, *user]
@@ -40,12 +68,15 @@ func (n *node) prepareUsers(in config.Inbound, cred protocol.Credentials, old *n
 		digest := sha256.Sum256(data)
 		opts := userSettings{int64(v.MaxConnections), up, down, int64(v.MaxUDP)}
 		u := previous.Get(v.ID)
+		if u != nil && u.ref != v.Ref() {
+			return fmt.Errorf("user %s: user identifier collision", v.Ref())
+		}
 		if u != nil && u.digest == digest {
 			if u.settings != opts {
 				n.updates = append(n.updates, adjustment{id: v.ID, user: u, settings: opts})
 			}
 		} else {
-			u = &user{digest: digest, settings: opts, bandwidth: &relay.Bandwidth{}}
+			u = &user{ref: v.Ref(), digest: digest, settings: opts, bandwidth: &relay.Bandwidth{}}
 			if n.protocol == "hysteria2" {
 				u.token = rand.Text()
 			}

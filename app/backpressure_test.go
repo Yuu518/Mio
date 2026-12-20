@@ -32,7 +32,7 @@ func TestShadowsocksUDPAdmissionRetry(t *testing.T) {
 	addr := net.UDPAddrFromAddrPort(dst)
 	data := make([]byte, 2048)
 	func() {
-		f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("127.0.0.1"), 7, "", nil, "udp")
+		f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("127.0.0.1"), in.Users[0].ID, "", nil, "udp")
 		check(t, err)
 		defer f.end()
 		for range 256 {

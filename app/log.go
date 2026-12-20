@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"mio/config"
 	"mio/dialer"
 	"mio/logging"
 	"mio/protocol"
@@ -106,6 +107,13 @@ func (a *session) handshakeFailed(stage string, err error) {
 	}
 }
 
+func logUser(user config.UserRef) slog.Attr {
+	if user.Name != "" {
+		return slog.String("user", user.Name)
+	}
+	return slog.Int64("user", user.ID)
+}
+
 func destination(q route.Query) string {
 	host := q.IP.String()
 	if q.Domain != "" {
@@ -148,7 +156,7 @@ func (l connectionLog) result(s *Server, q route.Query, out dialer.Outcome, err 
 		attrs = append(attrs, slog.String("session", l.session.String()))
 	}
 	if logger.Enabled(s.ctx, slog.LevelInfo) {
-		attrs = append(attrs, slog.Int64("user", q.User), slog.String("destination", destination(q)))
+		attrs = append(attrs, logUser(q.User), slog.String("destination", destination(q)))
 		if out.Rule != "" {
 			attrs = append(attrs, slog.String("rule", out.Rule))
 		}

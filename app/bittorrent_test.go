@@ -106,7 +106,7 @@ func TestBitTorrentTCP(t *testing.T) {
 				return s.streams == 0
 			})
 			check(t, s.store.Checkpoint())
-			up, _, err := s.store.Usage("test", 7)
+			up, _, err := s.store.Usage("test", cfg.Inbounds[0].Users[0].ID)
 			check(t, err)
 			if up != forwarded {
 				t.Fatalf("accounted %d bytes, forwarded %d", up, forwarded)

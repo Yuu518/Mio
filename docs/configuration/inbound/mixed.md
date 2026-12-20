@@ -16,7 +16,7 @@ inbounds:
     port: 7890
 ```
 
-匿名连接共用一个用户，默认 ID 为 `1`，可在入站下设置 `id`、`limits` 和 `rate-limit`。
+匿名连接共用 `default` 用户，可在入站下设置 `limits` 和 `rate-limit`。
 
 需要认证时，同时提供用户名和密码。只填一项或将凭据留空会导致配置校验失败。
 
@@ -38,7 +38,7 @@ inbounds:
 
 ### username
 
-启用认证时必填。用户名，也可用 `username-file` 读取。
+启用认证时必填。路由、日志和计量直接使用 `username` 或 `username-file` 里的用户名。每个用户名在入站内必须唯一，用户项不填写 `name` 或 `id`。
 
 ### password
 

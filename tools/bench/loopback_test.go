@@ -184,7 +184,7 @@ func (s settings) loopServer(t *testing.T, ctx context.Context, p stage) func() 
 		}
 		for name, traffic := range map[string]*totals{"lab": &got.ss, "snell": &got.snell} {
 			for i := range traffic {
-				traffic[i].Up, traffic[i].Down, err = db.Usage(name, int64(i+1))
+				traffic[i].Up, traffic[i].Down, err = db.Usage(name, cfg.Inbounds[0].Users[i].ID)
 				if err != nil {
 					return got, errors.Join(err, db.Close())
 				}

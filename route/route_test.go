@@ -41,7 +41,7 @@ func TestDestinationRules(t *testing.T) {
 			ip := netip.MustParseAddr(addr)
 			cidr := []netip.Prefix{netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen())}
 			c.Route.Rules = []config.Rule{
-				{IP: cidr, User: []int64{1001}, Port: []uint16{443}, Network: "tcp", Action: "direct"},
+				{IP: cidr, User: []config.UserRef{{ID: 1001}}, Port: []uint16{443}, Network: "tcp", Action: "direct"},
 				{IP: cidr, Port: []uint16{443}, Action: "reject"},
 			}
 			table, err := New(c)
@@ -49,11 +49,11 @@ func TestDestinationRules(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, domain := range []string{"", "node.example"} {
-				q := Query{Domain: domain, IP: ip, Network: "tcp", User: 1001, Port: 443}
+				q := Query{Domain: domain, IP: ip, Network: "tcp", User: config.UserRef{ID: 1001}, Port: 443}
 				if table.Decide(q) != "direct" {
 					t.Fatal("first match", q)
 				}
-				q.User = 1002
+				q.User.ID = 1002
 				if table.Decide(q) != "reject" {
 					t.Fatal("explicit reject", q)
 				}
@@ -73,6 +73,40 @@ func TestDestinationRules(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0", "::", "224.0.0.1", "ff02::1", "169.254.1.1", "fe80::1", "2001:db8::1%eth0"} {
 		if table.Decide(Query{IP: netip.MustParseAddr(addr)}) != "reject" {
 			t.Error(addr)
+		}
+	}
+}
+
+func TestUserReferences(t *testing.T) {
+	const base = "inbounds: [{name: local, type: mixed, listen: '::', port: 7890}]\nroute: {rules: [{action: reject, user: "
+	const users = `[Alice, "7", 42]`
+	cfg, err := config.Decode([]byte(base+users+"}]}"), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := parseYAML([]byte("rules: [{user: " + users + "}]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for user, want := range map[config.UserRef]bool{
+		{Name: "Alice"}: true, {Name: "alice"}: false, {Name: "7"}: true,
+		{ID: 7}: false, {Name: "42"}: false, {ID: 42}: true, {}: false,
+	} {
+		q := Query{User: user}
+		if (table.Decide(q) == "reject") != want || (set.match(q) == yes) != want {
+			t.Errorf("wrong user match for %#v", user)
+		}
+	}
+	for _, invalid := range []string{"0", "-1", "true", "''", "3.14", "{name: alice}"} {
+		if _, err := config.Decode([]byte(base+"["+invalid+"]}]}"), "."); err == nil {
+			t.Errorf("accepted invalid user %s", invalid)
+		}
+		if _, err := parseYAML([]byte("rules: [{user: [" + invalid + "]}]")); err == nil {
+			t.Errorf("accepted invalid rule set user %s", invalid)
 		}
 	}
 }

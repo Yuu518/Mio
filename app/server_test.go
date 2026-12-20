@@ -100,7 +100,7 @@ inbounds:
     port: 0
     %s
     users:
-      - id: 7
+      - name: alice
         %s: user
 `, extra, key)), dir)
 	check(t, err)
@@ -161,7 +161,7 @@ func TestProtocols(t *testing.T) {
 			store, err := accounting.Open(cfg.State.Path, time.Hour, nil)
 			check(t, err)
 			defer store.Close()
-			up, down, err := store.Usage("test", 7)
+			up, down, err := store.Usage("test", cfg.Inbounds[0].Users[0].ID)
 			check(t, err)
 			if up != uint64(2*len(data)) || up != down {
 				t.Fatalf("unexpected totals %d/%d", up, down)
@@ -213,6 +213,56 @@ func TestReloadAndRevocation(t *testing.T) {
 	}
 }
 
+func TestNamedUserReload(t *testing.T) {
+	dir := testutil.Dir(t)
+	load := func(one, two string) config.Config {
+		t.Helper()
+		raw := fmt.Sprintf(`inbounds:
+  - name: test
+    type: snell
+    listen: 127.0.0.1
+    port: 0
+    version: 6
+    auth: per-user-psk
+    users: [%s, %s]
+route:
+  rules:
+    - user: [alice]
+      action: direct
+  final: reject
+`, one, two)
+		cfg, err := config.Decode([]byte(raw), dir)
+		check(t, err)
+		return cfg
+	}
+	const alice = "{name: alice, psk: " + testPSK + "}"
+	const bob = "{name: bob, psk: another-test-password}"
+	cfg := load(alice, bob)
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	dst := echo(t)
+	c := connectTest(t, s, "snell6", nil, dst)
+	exchange(t, c, []byte("one"))
+	check(t, s.Reload(load(bob, alice)))
+	exchange(t, c, []byte("two"))
+	check(t, s.Reload(load(bob, strings.Replace(alice, "alice", "carol", 1))))
+	if _, err := c.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Fatal("renamed user was not revoked")
+	}
+	c = connectTest(t, s, "snell6", nil, dst)
+	c.Write([]byte("blocked"))
+	if n, err := c.Read(make([]byte, 8)); n != 0 || err == nil || os.IsTimeout(err) {
+		t.Fatal("renamed user retained previous routing permissions")
+	}
+	check(t, s.store.Checkpoint())
+	up, down, err := s.store.Usage("test", cfg.Inbounds[0].Users[0].ID)
+	check(t, err)
+	if up != 6 || down != 6 {
+		t.Fatal("lost traffic after reordering users", up, down)
+	}
+}
+
 func TestHandshakeBudget(t *testing.T) {
 	cfg, _ := fixture(t, "snell6")
 	cfg.Limits.Handshakes = 1
@@ -242,7 +292,7 @@ func TestShutdownDeadlineAndDrain(t *testing.T) {
 	cfg.Timeouts.Shutdown = 150 * time.Millisecond
 	s, err := Start(cfg, builtin.Lookup)
 	check(t, err)
-	c, release, err := s.store.Acquire("test", 7)
+	c, release, err := s.store.Acquire("test", cfg.Inbounds[0].Users[0].ID)
 	check(t, err)
 	held := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(held) })
@@ -273,7 +323,7 @@ func TestShutdownDeadlineAndDrain(t *testing.T) {
 	store, err := accounting.Open(cfg.State.Path, time.Hour, nil)
 	check(t, err)
 	defer store.Close()
-	up, _, err := store.Usage("test", 7)
+	up, _, err := store.Usage("test", cfg.Inbounds[0].Users[0].ID)
 	check(t, err)
 	if up != 7 {
 		t.Fatal("database closed before pending counter was released")

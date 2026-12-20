@@ -148,11 +148,11 @@ func ReadUsers(in config.Inbound) (Credentials, error) {
 	}
 	for _, u := range in.Users {
 		if _, exists := out.Users[u.ID]; exists {
-			return out, fmt.Errorf("duplicate user %d", u.ID)
+			return out, fmt.Errorf("duplicate user or identifier collision for %s", u.Ref())
 		}
 		key, secret, err := u.Credentials(in.Protocol, in.Authentication)
 		if err != nil {
-			return out, fmt.Errorf("user %d: %w", u.ID, err)
+			return out, fmt.Errorf("user %s: %w", u.Ref(), err)
 		}
 		var entry Credential
 		entry.Key, err = readCredential(key)
@@ -160,7 +160,7 @@ func ReadUsers(in config.Inbound) (Credentials, error) {
 			entry.Secret, err = readCredential(secret)
 		}
 		if err != nil {
-			return out, fmt.Errorf("user %d: %w", u.ID, err)
+			return out, fmt.Errorf("user %s: %w", u.Ref(), err)
 		}
 		out.Users[u.ID] = entry
 	}

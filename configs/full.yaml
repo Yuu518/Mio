@@ -135,7 +135,7 @@ inbounds:
         upload: 50Mbps
         download: 200Mbps
     users:
-      - id: 1001
+      - name: alice
         uuid-file: secrets/vless-1001
         limits:
           max-connections: 32
@@ -143,7 +143,7 @@ inbounds:
         rate-limit:
           upload: 50Mbps
           download: 200Mbps
-      - id: 1002
+      - name: bob
         uuid-file: secrets/vless-1002
 
   - name: local-snell
@@ -155,9 +155,9 @@ inbounds:
     mode: default
     auth: per-user-psk
     users:
-      - id: 1101
+      - name: alice
         psk-file: secrets/snell-1101
-      - id: 1102
+      - name: bob
         psk-file: secrets/snell-1102
 
   - name: local-ss2022
@@ -168,7 +168,7 @@ inbounds:
     cipher: 2022-blake3-aes-128-gcm
     server-key-file: secrets/ss2022-server
     users:
-      - id: 1201
+      - name: alice
         key-file: secrets/ss2022-1201
 
   - name: local-hysteria2
@@ -191,7 +191,7 @@ inbounds:
       type: salamander
       password-file: secrets/hysteria2-obfs
     users:
-      - id: 1301
+      - name: alice
         password-file: secrets/hysteria2-1301
         limits:
           max-udp-sessions: 32
@@ -213,7 +213,7 @@ inbounds:
     private-key: tls/privkey.pem
     alpn: [h3]
     users:
-      - id: 1401
+      - name: alice
         uuid-file: secrets/tuic-1401
         password-file: secrets/tuic-1401-password
 
@@ -228,7 +228,7 @@ inbounds:
     certificate: tls/fullchain.pem
     private-key: tls/privkey.pem
     users:
-      - id: 1501
+      - name: alice
         password-file: secrets/trojan-1501
 
   - name: local-vmess
@@ -242,7 +242,7 @@ inbounds:
     certificate: tls/fullchain.pem
     private-key: tls/privkey.pem
     users:
-      - id: 1601
+      - name: alice
         uuid-file: secrets/vmess-1601
 
   - name: local-anytls
@@ -253,7 +253,7 @@ inbounds:
     certificate: tls/fullchain.pem
     private-key: tls/privkey.pem
     users:
-      - id: 1701
+      - name: alice
         password-file: secrets/anytls-1701
 
   - name: local-mieru
@@ -264,7 +264,7 @@ inbounds:
     transport:
       type: tcp
     users:
-      - id: 1801
+      - name: alice
         username-file: secrets/mieru-1801-username
         password-file: secrets/mieru-1801
 
@@ -274,7 +274,7 @@ inbounds:
     listen: "127.0.0.1"
     port: 1080
     users:
-      - id: 1901
+      - name: alice
         username-file: secrets/socks-1901-username
         password-file: secrets/socks-1901
 
@@ -285,7 +285,7 @@ inbounds:
     port: 8080
     network: [tcp]
     users:
-      - id: 2001
+      - name: alice
         username-file: secrets/http-2001-username
         password-file: secrets/http-2001
 
@@ -295,8 +295,7 @@ inbounds:
     listen: "127.0.0.1"
     port: 7890
     users:
-      - id: 2501
-        username-file: secrets/mixed-2501-username
+      - username-file: secrets/mixed-2501-username
         password-file: secrets/mixed-2501
 
   - name: local-naive
@@ -308,7 +307,7 @@ inbounds:
     certificate: tls/fullchain.pem
     private-key: tls/privkey.pem
     users:
-      - id: 2101
+      - name: alice
         username-file: secrets/naive-2101-username
         password-file: secrets/naive-2101
 
@@ -320,7 +319,6 @@ inbounds:
     version: 5
     obfs:
       type: http
-    id: 2201
     psk-file: secrets/snell-2201
 
   - name: snell-userkey
@@ -333,9 +331,9 @@ inbounds:
     auth: userkey
     shared-psk-file: secrets/snell-shared
     users:
-      - id: 2301
+      - name: alice
         userkey-file: secrets/snell-2301
-      - id: 2302
+      - name: bob
         userkey-file: secrets/snell-2302
 
   - name: vless-reality
@@ -352,7 +350,7 @@ inbounds:
       short-id: "0123456789abcdef"
       private-key-file: secrets/reality
     users:
-      - id: 2401
+      - name: alice
         uuid-file: secrets/vless-2401
 
   - name: ss2022-single
@@ -400,7 +398,7 @@ route:
       action: reject
 
     - inbound: local-vless
-      user: [1001]
+      user: [alice]
       ip-cidr: [100.101.102.103/32]
       network: tcp
       port: [443]

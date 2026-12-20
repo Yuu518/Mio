@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"mio/config"
 	"mio/dialer"
 	"mio/logging"
 	"mio/protocol/builtin"
@@ -145,7 +146,7 @@ func TestConnectionLog(t *testing.T) {
 			for _, line := range strings.Split(strings.TrimSpace(data), "\n") {
 				var event struct {
 					ID, Msg, Level, Network, Inbound, Rule, Destination, Outbound string
-					User                                                          int
+					User                                                          string
 					Upload                                                        uint64 `json:"upload_bytes"`
 					Download                                                      uint64 `json:"download_bytes"`
 				}
@@ -155,7 +156,7 @@ func TestConnectionLog(t *testing.T) {
 				}
 				switch event.Msg {
 				case "connection.open", "udp.peer_open":
-					if event.ID == "" || event.User != 7 || event.Inbound != "test" || event.Rule != "final" || event.Outbound != "direct" || opens[event.Network] != "" {
+					if event.ID == "" || event.User != "alice" || event.Inbound != "test" || event.Rule != "final" || event.Outbound != "direct" || opens[event.Network] != "" {
 						t.Fatal(data)
 					}
 					if event.Network == "tcp" && event.Destination != dst.String() || event.Network == "udp" && event.Destination != udp.String() {
@@ -223,7 +224,7 @@ func TestLogReload(t *testing.T) {
 	l.Error("should be silent")
 	check(t, s.Close())
 	check(t, l.Close())
-	if data := output.String(); !strings.Contains(data, "[TCP] test user=7 --> ") || !strings.Contains(data, "[auth] authenticated user=7") || strings.Contains(data, "[TCP] closed") || strings.Contains(data, "should be silent") {
+	if data := output.String(); !strings.Contains(data, "[TCP] test user=alice --> ") || !strings.Contains(data, "[auth] authenticated user=alice") || strings.Contains(data, "[TCP] closed") || strings.Contains(data, "should be silent") {
 		t.Fatal(data)
 	}
 }
@@ -241,7 +242,7 @@ func TestFailureVisibility(t *testing.T) {
 			slog.SetDefault(l.Logger)
 			defer slog.SetDefault(previous)
 			s := &Server{ctx: t.Context()}
-			q := route.Query{Network: "tcp", User: 42, Domain: "sensitive.example", Port: 443}
+			q := route.Query{Network: "tcp", User: config.UserRef{ID: 42}, Domain: "sensitive.example", Port: 443}
 			log := connectionLog{id: logging.NextID(), inbound: "main-1", started: time.Now()}
 			out := dialer.Outcome{Decision: route.Decision{Action: "direct", Rule: "final"}, Stage: "dial", Attempts: 2}
 			for range 3 {
@@ -328,7 +329,7 @@ func BenchmarkConnectionLog(b *testing.B) {
 			slog.SetDefault(logger.Logger)
 			defer slog.SetDefault(previous)
 			s := &Server{ctx: b.Context()}
-			q := route.Query{Inbound: "test", Protocol: "snell", Network: "tcp", IP: netip.MustParseAddr("192.0.2.1"), Port: 443, User: 7}
+			q := route.Query{Inbound: "test", Protocol: "snell", Network: "tcp", IP: netip.MustParseAddr("192.0.2.1"), Port: 443, User: config.UserRef{ID: 7}}
 			out := dialer.Outcome{Decision: route.Decision{Action: "direct", Rule: "final"}}
 			b.ReportAllocs()
 			for b.Loop() {

@@ -13,7 +13,7 @@ import (
 
 type Query struct {
 	Inbound, Protocol, Domain, Network string
-	User                               int64
+	User                               config.UserRef
 	Port                               uint16
 	Source, IP                         netip.Addr
 }

@@ -55,13 +55,13 @@ func (s *Server) begin(parent context.Context, addr string, source netip.Addr, i
 	h2.Authenticated(parent)
 	log := a.connection(n)
 	if logging.DebugEnabled() {
-		fields := []slog.Attr{slog.Int64("user", id)}
+		fields := []slog.Attr{logUser(a.owner.ref)}
 		if log.session != 0 {
 			fields = append(fields, slog.String("session", log.session.String()))
 		}
 		log.id.Debug("auth.authenticated", fields...)
 	}
-	f := &flow{log: log, ctx: ctx, cancel: cancel, a: a, query: route.Query{Inbound: n.name, Protocol: n.protocol, User: id, Network: network, Source: source}}
+	f := &flow{log: log, ctx: ctx, cancel: cancel, a: a, query: route.Query{Inbound: n.name, Protocol: n.protocol, User: a.owner.ref, Network: network, Source: source}}
 	f.counter, f.release, err = s.store.AcquireWithRate(n.name, id, n.rate)
 	if err != nil {
 		f.end()

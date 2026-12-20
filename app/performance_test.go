@@ -201,7 +201,7 @@ func benchmarkSnellDirection(b *testing.B, upload, download int, blockBitTorrent
 	db, err := accounting.Open(cfg.State.Path, time.Hour, nil)
 	check(b, err)
 	defer db.Close()
-	up, down, err := db.Usage("test", 7)
+	up, down, err := db.Usage("test", cfg.Inbounds[0].Users[0].ID)
 	if err != nil || up != uint64(b.N)*uint64(upload) || down != uint64(b.N)*uint64(download) {
 		b.Fatal(up, down, err)
 	}

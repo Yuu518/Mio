@@ -56,14 +56,14 @@ func TestConfigurationPaths(t *testing.T) {
 		{"inbounds: [{type: vless, transport: {type: ws, service-name: ''}}]", "inbounds[0].transport.service-name"},
 		{"inbounds: [{type: vless, transport: {type: tcp, max-streams: 0}}]", "inbounds[0].transport"},
 		{"inbounds: [{type: snell, version: 6, auth: psk}]", "inbounds[0].auth"},
-		{"inbounds: [{type: snell, version: 6, auth: single-psk, users: [{id: 1}, {id: 2}]}]", "inbounds[0].auth"},
+		{"inbounds: [{type: snell, version: 6, auth: single-psk, users: [{name: alice}, {name: bob}]}]", "inbounds[0].auth"},
 		{"inbounds: [{type: snell, version: 6, auth: userkey}]", "inbounds[0].shared-psk-file"},
 		{"inbounds: [{type: snell, version: 6, auth: per-user-psk, obfs: {type: tls}}]", "inbounds[0].obfs"},
 		{"inbounds: [{type: tuic, version: 5, zero-rtt-handshake: false}]", "inbounds[0].zero-rtt-handshake"},
 		{"inbounds: [{type: hysteria2, alpn: [h3]}]", "inbounds[0].alpn"},
 		{"inbounds: [{type: vmess, certificate: '', private-key: ''}]", "inbounds[0].certificate"},
 		{"inbounds: [{type: hysteria2, bandwidth: {upload: 50}}]", "inbounds[0].bandwidth.upload"},
-		{"inbounds: [{type: vmess, users: [{id: 1, max-connections: 2}]}]", "inbounds[0].users[0].max-connections"},
+		{"inbounds: [{type: vmess, users: [{name: alice, max-connections: 2}]}]", "inbounds[0].users[0].max-connections"},
 		{"inbounds: [{type: vless, multiplex: {enabled: true, brutal: {enabled: true, download: 5Mbps}}}]", "inbounds[0].multiplex.brutal"},
 	} {
 		_, err := Decode([]byte(logBase+tc.raw), ".")
@@ -91,7 +91,7 @@ func TestInboundListenPort(t *testing.T) {
 		{"listen-unix: test.sock, port: 8388", "", "listen"},
 		{"listen-unix: test.sock, listen: '::'", "", "port"},
 	} {
-		raw := "inbounds: [{name: test, type: vmess, " + tc.fields + ", users: [{id: 1, uuid-file: user}]}]"
+		raw := "inbounds: [{name: test, type: vmess, " + tc.fields + ", users: [{name: alice, uuid-file: user}]}]"
 		c, err := Decode([]byte(raw), ".")
 		if tc.field != "" {
 			if err == nil || !strings.Contains(err.Error(), "inbounds[0]."+tc.field) {
@@ -111,7 +111,7 @@ func TestListenerOptions(t *testing.T) {
     port: 8388
     cipher: 2022-blake3-aes-128-gcm
     server-key-file: server
-    users: [{id: 7, key-file: user}]
+    users: [{name: alice, key-file: user}]
   - name: trojan
     type: trojan
     listen: 127.0.0.1
@@ -119,7 +119,7 @@ func TestListenerOptions(t *testing.T) {
     network: [tcp]
     certificate: cert
     private-key: key
-    users: [{id: 9, password-file: pass}]
+    users: [{name: alice, password-file: pass}]
 `), "root")
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +170,6 @@ func TestAnonymousProxyUser(t *testing.T) {
     type: `+kind+`
     listen: 127.0.0.1
     port: 7890
-    id: 9
     limits: {max-connections: 3, max-udp-sessions: 2}
     rate-limit: {upload: 10Mbps}
 `), ".")
@@ -179,19 +178,62 @@ func TestAnonymousProxyUser(t *testing.T) {
 			continue
 		}
 		users := cfg.Inbounds[0].Users
-		if len(users) != 1 || users[0].ID != 9 || users[0].MaxConnections != 3 || users[0].MaxUDP != 2 || users[0].Rate.Upload != "10Mbps" {
+		if len(users) != 1 || users[0].ID != 1 || users[0].Name != "default" || users[0].MaxConnections != 3 || users[0].MaxUDP != 2 || users[0].Rate.Upload != "10Mbps" {
 			t.Error(kind, "incorrect anonymous user settings")
 		}
 		for _, fields := range []string{
 			"username: alice", "password: secret", "username: '', password: ''",
 			"password-file: ''", "username-file: user", "uuid: secret",
-			"users: []", "users: [{id: 1}]",
-			"users: [{id: 1, username: alice, password: secret}, {id: 2}]",
+			"users: []", "users: [{name: alice}]",
+			"users: [{name: alice, username: alice, password: secret}, {name: bob}]",
 		} {
 			raw := "inbounds: [{name: test, type: " + kind + ", listen: 127.0.0.1, port: 7890, " + fields + "}]"
 			if _, err := Decode([]byte(raw), "."); err == nil || strings.Contains(err.Error(), "secret") {
 				t.Errorf("%s %s: %v", kind, fields, err)
 			}
+		}
+	}
+}
+
+func TestLocalUserNames(t *testing.T) {
+	const base = "inbounds: [{name: local, listen: '::', port: 8388, "
+	load := func(fields string) User {
+		t.Helper()
+		c, err := Decode([]byte(base+fields+"}]"), ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Inbounds[0].Users[0]
+	}
+	first := load("type: snell, version: 6, auth: per-user-psk, users: [{name: Alice, psk: first}, {name: bob, psk: second}]")
+	next := load("type: snell, version: 6, auth: per-user-psk, users: [{name: Alice, psk: rotated}]")
+	other := load("type: snell, version: 6, auth: per-user-psk, users: [{name: alice, psk: first}]")
+	if first.Name != "Alice" || first.ID <= 1 || first.ID != next.ID || first.ID == other.ID {
+		t.Fatal("unstable or case-insensitive user identity")
+	}
+	single := load("type: snell, version: 6, psk: first")
+	if single.Name != "default" || single.ID != 1 {
+		t.Fatal("incorrect single-user identity")
+	}
+	mixed := load("type: mixed, username: Alice, password: first")
+	list := load("type: mixed, users: [{username: Alice, password: second}]")
+	if mixed.Name != "Alice" || mixed.ID != list.ID || mixed.ID != first.ID {
+		t.Fatal("mixed did not use the login name")
+	}
+	for _, fields := range []string{
+		"type: vmess, id: 1, uuid: secret",
+		"type: vmess, users: [{id: 1, uuid: secret}]",
+		"type: vmess, users: [{uuid: secret}]",
+		"type: vmess, users: [{name: 1, uuid: secret}]",
+		"type: vmess, users: [{name: ' ', uuid: secret}]",
+		"type: vmess, users: [{name: \"a\\nb\", uuid: secret}]",
+		"type: vmess, users: [{name: " + strings.Repeat("a", 256) + ", uuid: secret}]",
+		"type: vmess, users: [{name: a, uuid: secret}, {name: a, uuid: other}]",
+		"type: mixed, users: [{name: a, username: a, password: secret}]",
+		"type: mixed, users: [{username: a, password: secret}, {username: a, password: other}]",
+	} {
+		if _, err := Decode([]byte(base+fields+"}]"), "."); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v", fields, err)
 		}
 	}
 }
@@ -204,12 +246,12 @@ func TestInvalidInboundCredentials(t *testing.T) {
 		"type: mieru",
 		"type: tuic, version: 5, password: secret",
 		"type: vless, uuid: secret, uuid-file: file",
-		"type: trojan, password: secret, users: [{id: 1, password: other}]",
+		"type: trojan, password: secret, users: [{name: alice, password: other}]",
 		"type: snell, version: 6, password: secret",
 		ss + "password: secret, key-file: file",
-		ss + "server-key-file: '', users: [{id: 1, password: secret}]",
-		ss + "password: secret, server-key-file: file, users: [{id: 1, password: other}]",
-		ss + "users: [{id: 1, password: secret}, {id: 2, password: other}]",
+		ss + "server-key-file: '', users: [{name: alice, password: secret}]",
+		ss + "password: secret, server-key-file: file, users: [{name: alice, password: other}]",
+		ss + "users: [{name: alice, password: secret}, {name: bob, password: other}]",
 	} {
 		raw := "inbounds: [{name: test, listen: '::', port: 8388, " + fields + "}]"
 		if _, err := Decode([]byte(raw), "."); err == nil || strings.Contains(err.Error(), "secret") {
@@ -252,19 +294,19 @@ func TestTransportSettings(t *testing.T) {
     listen: '127.0.0.1'
     port: 1111
     transport: {type: xhttp, mode: stream-up, path: /x, max-buffered-posts: 10}
-    users: [{id: 1, uuid-file: user}]
+    users: [{name: alice, uuid-file: user}]
   - name: k
     type: vmess
     listen: '127.0.0.1'
     port: 1112
     transport: {type: mkcp, mtu: 1350, header: {type: none}}
-    users: [{id: 1, uuid-file: user}]
+    users: [{name: alice, uuid-file: user}]
   - name: h
     type: hysteria2
     listen: '127.0.0.1'
     port: 1113
     bandwidth: {upload: 0, download: 1Gbps}
-    users: [{id: 1, password-file: user}]
+    users: [{name: alice, password-file: user}]
 `), ".")
 	if err != nil {
 		t.Fatal(err)

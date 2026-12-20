@@ -30,7 +30,7 @@ inbounds:
 
 SS2022 多用户模式仅支持 AES-128-GCM 和 AES-256-GCM，不支持 ChaCha20。
 
-下例需要三把独立密钥，分别保存到对应文件。用户 7 的客户端密码由 `ss2022-server` 和 `ss2022-7` 两个文件的内容用英文冒号拼接而成，格式为 `服务端密钥:用户密钥`。
+下例需要三把独立密钥，分别保存到对应文件。用户 `alice` 的客户端密码由 `ss2022-server` 和 `ss2022-alice` 两个文件的内容用英文冒号拼接而成，格式为 `服务端密钥:用户密钥`。
 
 ```yaml
 inbounds:
@@ -41,10 +41,10 @@ inbounds:
     cipher: 2022-blake3-aes-128-gcm
     server-key-file: secrets/ss2022-server
     users:
-      - id: 7
-        key-file: secrets/ss2022-7
-      - id: 8
-        key-file: secrets/ss2022-8
+      - name: alice
+        key-file: secrets/ss2022-alice
+      - name: bob
+        key-file: secrets/ss2022-bob
 ```
 
 ## 共享字段

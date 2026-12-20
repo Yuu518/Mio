@@ -39,12 +39,16 @@ type inboundOptions struct {
 			Bandwidth `yaml:",inline"`
 		} `yaml:"brutal"`
 	} `yaml:"multiplex"`
-	Single *userOptions  `yaml:",inline"`
-	Users  []userOptions `yaml:"users"`
+	Single *userOptions       `yaml:",inline"`
+	Users  []namedUserOptions `yaml:"users"`
+}
+
+type namedUserOptions struct {
+	Name    *string     `yaml:"name"`
+	Options userOptions `yaml:",inline"`
 }
 
 type userOptions struct {
-	ID          *int64   `yaml:"id"`
 	Credentials *User    `yaml:",inline"`
 	Rate        userRate `yaml:"rate-limit"`
 	Limits      struct {
@@ -225,6 +229,29 @@ func (t transportOptions) apply(in *Inbound) error {
 	return nil
 }
 
+func (o namedUserOptions) user(protocol, auth string) (User, error) {
+	u := value(o.Options.Credentials)
+	u.Rate = o.Options.Rate
+	u.MaxConnections, u.MaxUDP = o.Options.Limits.MaxConnections, o.Options.Limits.MaxUDP
+	name, field := value(o.Name), "name"
+	if protocol == "mixed" {
+		if o.Name != nil {
+			return u, errors.New("name: mixed uses username as the user name")
+		}
+		if u.Username != "" {
+			return u, nil
+		}
+		name, field = u.Inline.Username, "username"
+		if auth == "none" {
+			name = "default"
+		}
+	}
+	if err := u.SetLocalName(name); err != nil {
+		return u, fmt.Errorf("%s: %w", field, err)
+	}
+	return u, nil
+}
+
 func (o inboundOptions) inbound() (Inbound, error) {
 	in := Inbound{
 		Name: o.Name, Protocol: o.Protocol, Enabled: o.Enabled, ListenUnix: o.ListenUnix,
@@ -233,20 +260,21 @@ func (o inboundOptions) inbound() (Inbound, error) {
 	if in.Protocol == "" {
 		return in, errors.New("type: required")
 	}
+	singleUser := o.Users == nil
 	optionalAuth := in.Protocol == "http" || in.Protocol == "socks" || in.Protocol == "mixed"
-	if o.Single != nil || optionalAuth && o.Users == nil {
+	if o.Single != nil || optionalAuth && singleUser {
 		single := value(o.Single)
-		if o.Users == nil {
-			if single.ID == nil {
-				single.ID = new(int64(1))
-			}
+		if singleUser {
 			if in.Protocol == "snell" && o.Settings.Auth == nil {
 				o.Settings.Auth = new("single-psk")
 			}
 			if optionalAuth && single.Credentials == nil {
 				in.Authentication = "none"
 			}
-			o.Users = []userOptions{single}
+			o.Users = []namedUserOptions{{Options: single}}
+			if in.Protocol != "mixed" {
+				o.Users[0].Name = new("default")
+			}
 		} else {
 			user := value(single.Credentials)
 			single.Credentials = nil
@@ -261,10 +289,24 @@ func (o inboundOptions) inbound() (Inbound, error) {
 		}
 	}
 	in.Users = make([]User, 0, len(o.Users))
-	for _, u := range o.Users {
-		user := value(u.Credentials)
-		user.ID, user.Rate = value(u.ID), u.Rate
-		user.MaxConnections, user.MaxUDP = u.Limits.MaxConnections, u.Limits.MaxUDP
+	ids := make(map[int64]string, len(o.Users))
+	for i, entry := range o.Users {
+		user, err := entry.user(in.Protocol, in.Authentication)
+		if err != nil {
+			if singleUser {
+				return in, err
+			}
+			return in, fmt.Errorf("users[%d].%w", i, err)
+		}
+		if user.ID != 0 {
+			if previous, ok := ids[user.ID]; ok {
+				if previous != user.Name {
+					return in, fmt.Errorf("users[%d]: user identifier collision", i)
+				}
+				return in, fmt.Errorf("users[%d]: duplicate user name", i)
+			}
+			ids[user.ID] = user.Name
+		}
 		in.Users = append(in.Users, user)
 	}
 	if err := o.Settings.apply(&in); err != nil {
