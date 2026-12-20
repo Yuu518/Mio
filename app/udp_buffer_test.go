@@ -5,11 +5,15 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"mio/config"
 	"mio/protocol"
 	"mio/protocol/builtin"
+	"mio/relay"
+	"mio/route"
 )
 
 type testDatagram struct {
@@ -73,5 +77,177 @@ func TestUDPBufferLifetime(t *testing.T) {
 	check(t, err)
 	if up != 4 || down != 4 {
 		t.Fatal(up, down)
+	}
+}
+
+type responseSink struct {
+	protocol.Datagrams
+	packets chan datagram
+	closed  chan struct{}
+	writing atomic.Int32
+}
+
+func (s *responseSink) Close() error { close(s.closed); return nil }
+
+func (s *responseSink) WriteTo(data []byte, from string) (int, error) {
+	writers := s.writing.Add(1)
+	defer s.writing.Add(-1)
+	if writers != 1 || cap(data) != len(data) {
+		return 0, io.ErrShortWrite
+	}
+	select {
+	case s.packets <- datagram{from: from, data: append([]byte(nil), data...)}:
+		return len(data), nil
+	case <-s.closed:
+		return 0, net.ErrClosed
+	}
+}
+
+func testAssociation(t *testing.T, local protocol.Datagrams) (*Server, *association) {
+	t.Helper()
+	cfg, _ := fixture(t, "snell6")
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	t.Cleanup(func() { s.Close() })
+	f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("192.0.2.7"), cfg.Inbounds[0].Users[0].ID, "", nil, "udp")
+	check(t, err)
+	a := newAssociation(f, local)
+	t.Cleanup(func() { a.Close() })
+	return s, a
+}
+
+func TestUDPDirectBurst(t *testing.T) {
+	local := &responseSink{packets: make(chan datagram), closed: make(chan struct{})}
+	s, a := testAssociation(t, local)
+	peers := []string{udpEcho(t).String(), udpEcho(t).String()}
+	for i := range 24 {
+		for _, addr := range peers {
+			_, err := a.WriteTo([]byte{byte(i)}, addr)
+			check(t, err)
+		}
+	}
+	eventually(t, func() bool { return s.queued.Load() == 512 && local.writing.Load() == 1 })
+	next := map[string]int{}
+	timeout := time.After(3 * time.Second)
+	for range 48 {
+		select {
+		case pkt := <-local.packets:
+			if len(pkt.data) != 1 || int(pkt.data[0]) != next[pkt.from] {
+				t.Fatal(pkt)
+			}
+			next[pkt.from]++
+		case <-timeout:
+			t.Fatal(next)
+		}
+	}
+	if next[peers[0]] != 24 || next[peers[1]] != 24 || a.counter.Download.Load() != 48 {
+		t.Fatal(next, a.counter.Download.Load())
+	}
+	_, err := a.WriteTo(make([]byte, 1200), peers[0])
+	check(t, err)
+	eventually(t, func() bool { return s.queued.Load() == 1536 && local.writing.Load() == 1 })
+	check(t, a.Close())
+	if s.queued.Load() != 0 || s.sockets.Load() != 0 || local.writing.Load() != 0 {
+		t.Fatal("blocked write retained resources")
+	}
+}
+
+func TestUDPQueuedBurst(t *testing.T) {
+	s, a := testAssociation(t, nil)
+	addr := udpEcho(t).String()
+	for i := range 32 {
+		_, err := a.WriteTo([]byte{byte(i)}, addr)
+		check(t, err)
+	}
+	eventually(t, func() bool { return len(a.responses) == 32 })
+	for i := range 32 {
+		var b [1]byte
+		n, from, err := a.ReadFrom(b[:])
+		check(t, err)
+		if from != addr || n != 1 || int(b[0]) != i {
+			t.Fatal(from, n, b)
+		}
+	}
+	if s.queued.Load() != 0 || a.counter.Download.Load() != 32 {
+		t.Fatal(s.queued.Load(), a.counter.Download.Load())
+	}
+}
+
+func TestUDPDirectRateCancellation(t *testing.T) {
+	local := &responseSink{packets: make(chan datagram), closed: make(chan struct{})}
+	s, a := testAssociation(t, local)
+	a.a.owner.bandwidth.Update(0, 1)
+	check(t, a.a.owner.bandwidth.Wait(a.ctx, false, relay.Large))
+	_, err := a.WriteTo(make([]byte, 1200), udpEcho(t).String())
+	check(t, err)
+	eventually(t, func() bool { return s.queued.Load() == 1536 })
+	check(t, a.Close())
+	if s.queued.Load() != 0 || s.sockets.Load() != 0 || a.counter.Download.Load() != 0 {
+		t.Fatal("cancelled response leaked budget or counted traffic")
+	}
+}
+
+func TestUDPPeerIdle(t *testing.T) {
+	cfg, _ := fixture(t, "snell6")
+	cfg.Timeouts.UDP = 350 * time.Millisecond
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("192.0.2.7"), cfg.Inbounds[0].Users[0].ID, "", nil, "udp")
+	check(t, err)
+	a := newAssociation(f, nil)
+	defer a.Close()
+	exchange := func(addr string) {
+		_, err := a.WriteTo([]byte("a"), addr)
+		check(t, err)
+		_, from, err := a.ReadFrom(make([]byte, 1))
+		check(t, err)
+		if from != addr {
+			t.Fatal(from)
+		}
+	}
+	active, idle := udpEcho(t).String(), udpEcho(t).String()
+	exchange(active)
+	exchange(idle)
+	a.mu.Lock()
+	first := a.peers[active]
+	a.mu.Unlock()
+	for range 6 {
+		time.Sleep(80 * time.Millisecond)
+		exchange(active)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.peers[active] != first || a.peers[idle] != nil || s.sockets.Load() != 1 {
+		t.Fatal("incorrect UDP peer expiry")
+	}
+}
+
+func TestUDPRouteChange(t *testing.T) {
+	s, a := testAssociation(t, nil)
+	old, allowed := udpEcho(t), udpEcho(t)
+	_, err := a.WriteTo([]byte("old"), old.String())
+	check(t, err)
+	eventually(t, func() bool { return len(a.responses) == 1 })
+	var cfg config.Config
+	cfg.Route.Final = "direct"
+	cfg.Route.Rules = []config.Rule{{Port: []uint16{old.Port()}, Action: "reject"}}
+	table, err := route.New(cfg)
+	check(t, err)
+	current := s.current.Load()
+	next := *current
+	next.table = table
+	s.current.Store(&next)
+	defer s.current.Store(current)
+	if _, err = a.WriteTo([]byte("blocked"), old.String()); err == nil {
+		t.Fatal("cached UDP destination survived a route change")
+	}
+	_, err = a.WriteTo([]byte("ok"), allowed.String())
+	check(t, err)
+	eventually(t, func() bool { return len(a.responses) == 2 })
+	n, from, err := a.ReadFrom(make([]byte, 64))
+	check(t, err)
+	if from != allowed.String() || n != 2 || a.counter.Download.Load() != 2 || s.queued.Load() != 0 {
+		t.Fatal(n, from, a.counter.Download.Load(), s.queued.Load())
 	}
 }

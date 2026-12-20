@@ -100,7 +100,7 @@ func benchmarkUDPReply(b *testing.B, blockBitTorrent bool) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	a := newAssociation(f)
+	a := newAssociation(f, nil)
 	defer a.Close()
 	data := make([]byte, 1200)
 	target := dst.LocalAddr().String()

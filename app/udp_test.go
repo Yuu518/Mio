@@ -207,7 +207,7 @@ func TestUDPQueueReclaimed(t *testing.T) {
 	defer s.Close()
 	f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("192.0.2.1"), cfg.Inbounds[0].Users[0].ID, "", nil, "udp")
 	check(t, err)
-	a := newAssociation(f)
+	a := newAssociation(f, nil)
 	defer a.Close()
 	for range cap(a.responses) {
 		data := a.pool.Take(1200)

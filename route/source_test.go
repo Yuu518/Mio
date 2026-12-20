@@ -72,6 +72,9 @@ route:
 	if len(table.sources) != 2 {
 		t.Fatal("unreferenced set loaded")
 	}
+	if !table.Dynamic() {
+		t.Fatal("rule set decisions cannot be cached across updates")
+	}
 	for _, q := range []Query{{Domain: "sub.OLD.example."}, {IP: netip.MustParseAddr("192.0.2.3")}, {IP: netip.MustParseAddr("2001:db8::1")}} {
 		if table.Decide(q) != "reject" {
 			t.Fatal(q)

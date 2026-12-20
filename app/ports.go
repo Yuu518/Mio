@@ -114,7 +114,7 @@ func (s *Server) host(addr string, service *protocol.Server) protocol.Host {
 			if err != nil {
 				return nil, err
 			}
-			return newAssociation(f), nil
+			return newAssociation(f, nil), nil
 		},
 	}
 }

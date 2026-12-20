@@ -144,6 +144,8 @@ func (r *rule) matches(q Query) bool {
 	return len(r.patterns) == 0 || slices.ContainsFunc(r.patterns, func(p *regexp.Regexp) bool { return p.MatchString(d) })
 }
 
+func (t *Table) Dynamic() bool { return len(t.sources) > 0 }
+
 func (t *Table) Decide(q Query) string { return t.Decision(q).Action }
 
 func (t *Table) Decision(q Query) Decision {
