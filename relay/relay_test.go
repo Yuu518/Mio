@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mio/accounting"
@@ -92,16 +93,14 @@ func TestDownloadBufferBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		up := b.start(0)
-		first, second, third := b.start(65535), b.start(65535), b.start(65535)
-		if len(up) != Small || len(first) != 32<<10 || len(second) != 32<<10 || len(third) != Small {
-			t.Fatal("unexpected initial buffers", len(up), len(first), len(second), len(third))
+		first, second, third := b.download(), b.download(), b.download()
+		if len(first) != 32<<10 || len(second) != 32<<10 || len(third) != Small {
+			t.Fatal("unexpected initial buffers", len(first), len(second), len(third))
 		}
 		first, second = b.promote(first), b.promote(second)
 		if len(first) != Large || len(second) != 32<<10 || b.spare.Load() < 0 {
 			t.Fatal("promotion exceeded budget or lost the reserve")
 		}
-		b.release(up)
 		b.release(first)
 		b.release(second)
 		b.release(third)
@@ -125,6 +124,39 @@ func TestMeterReleasesIdleConnection(t *testing.T) {
 	if _, err := c.Write([]byte{1}); err == nil {
 		t.Fatal("write after idle timeout")
 	}
+}
+
+func TestMeterIdleDuringRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := net.Pipe()
+		defer b.Close()
+		done := make(chan error, 1)
+		c := Meter(t.Context(), a, &accounting.Counter{}, &Bandwidth{}, time.Minute, func(total Totals, err error) {
+			if total.Upload != 3 || total.Download != 0 {
+				t.Error(total)
+			}
+			done <- err
+		})
+		defer c.Close()
+		go io.Copy(io.Discard, b)
+		go c.Read(make([]byte, 1))
+		for range 3 {
+			time.Sleep(40 * time.Second)
+			if n, err := c.Write([]byte{1}); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != context.DeadlineExceeded {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("idle connection still blocked in Read")
+		}
+	})
 }
 
 func TestBulkAndPacketBudgets(t *testing.T) {
@@ -170,7 +202,7 @@ func TestBulkAndPacketBudgets(t *testing.T) {
 
 type sizedConn struct {
 	net.Conn
-	left, largest int
+	left, largest, writes int
 }
 
 func (c *sizedConn) Read(data []byte) (int, error) {
@@ -183,8 +215,31 @@ func (c *sizedConn) Read(data []byte) (int, error) {
 }
 
 func (c *sizedConn) Write(data []byte) (int, error) {
+	c.writes++
 	c.largest = max(c.largest, len(data))
 	return len(data), nil
+}
+
+func TestInitialDownloadSize(t *testing.T) {
+	for _, tc := range []struct{ frame, extra, writes int }{
+		{0, Bulk, 4}, {15000, Bulk, 5}, {0, 0, 16}, {15000, 0, 16},
+	} {
+		b, err := NewBuffers(1, int64(2*Small+tc.extra), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var count atomic.Uint64
+		var active atomic.Int64
+		var bw Bandwidth
+		dst := &sizedConn{}
+		down := direction{&count, &bw.down, &active, new(uint64)}
+		if err = b.pump(t.Context(), &sizedConn{left: Bulk}, dst, down, b.download(), tc.frame); err != nil {
+			t.Fatal(err)
+		}
+		if dst.writes != tc.writes || count.Load() != Bulk || b.spare.Load() != int64(tc.extra) {
+			t.Fatal(tc, dst.writes, count.Load(), b.spare.Load())
+		}
+	}
 }
 
 func TestWrappedWriteSizeAndRateBurst(t *testing.T) {
@@ -195,10 +250,11 @@ func TestWrappedWriteSizeAndRateBurst(t *testing.T) {
 	const size = 4 << 20
 	var active atomic.Int64
 	var bw Bandwidth
-	for _, tc := range []struct{ frame, want int }{{0, Large}, {65535, 65535}, {16383, 65532}} {
+	for _, tc := range []struct{ frame, want int }{{0, Large}, {65535, 65535}, {16383, 65532}, {15000, 60000}} {
 		var count atomic.Uint64
 		dst := &sizedConn{}
-		if err = b.pump(t.Context(), &sizedConn{left: size}, dst, &count, &bw.down, &active, tc.frame, new(uint64)); err != nil {
+		down := direction{&count, &bw.down, &active, new(uint64)}
+		if err = b.pump(t.Context(), &sizedConn{left: size}, dst, down, b.download(), tc.frame); err != nil {
 			t.Fatal(err)
 		}
 		if dst.largest != tc.want || count.Load() != size || b.spare.Load() != Bulk {

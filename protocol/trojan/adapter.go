@@ -1,15 +1,16 @@
 package trojan
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"net"
 
+	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 
 	"mio/config"
@@ -54,7 +55,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 			case 1:
 				return h.Stream(ctx, id, conn, singbridge.Target(addr))
 			case 3:
-				return h.Packet(ctx, id, config.Host(conn.RemoteAddr()), &packet{Conn: conn, out: bufio.NewWriter(conn)})
+				return h.Packet(ctx, id, config.Host(conn.RemoteAddr()), &packet{conn})
 			default:
 				return errors.New("unsupported Trojan command")
 			}
@@ -62,10 +63,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 	})
 }
 
-type packet struct {
-	net.Conn
-	out *bufio.Writer
-}
+type packet struct{ net.Conn }
 
 func (p *packet) ReadFrom(data []byte) (int, string, error) {
 	addr, err := M.SocksaddrSerializer.ReadAddrPort(p.Conn)
@@ -84,18 +82,25 @@ func (p *packet) ReadFrom(data []byte) (int, string, error) {
 	return n, addr.String(), err
 }
 func (p *packet) WriteTo(data []byte, addr string) (int, error) {
-	if err := M.SocksaddrSerializer.WriteAddrPort(p.out, M.ParseSocksaddr(addr)); err != nil {
+	if len(data) > math.MaxUint16 {
+		return 0, io.ErrShortBuffer
+	}
+	dst := M.ParseSocksaddr(addr)
+	frame := buf.NewSize(M.SocksaddrSerializer.AddrPortLen(dst) + 4 + len(data))
+	defer frame.Release()
+	if err := M.SocksaddrSerializer.WriteAddrPort(frame, dst); err != nil {
 		return 0, err
 	}
-	var head [4]byte
-	binary.BigEndian.PutUint16(head[:], uint16(len(data)))
+	head := frame.Extend(4)
+	binary.BigEndian.PutUint16(head, uint16(len(data)))
 	copy(head[2:], "\r\n")
-	if _, err := p.out.Write(head[:]); err != nil {
+	frame.Write(data)
+	n, err := p.Conn.Write(frame.Bytes())
+	if err != nil {
 		return 0, err
 	}
-	n, err := p.out.Write(data)
-	if err != nil {
-		return n, err
+	if n != frame.Len() {
+		return 0, io.ErrShortWrite
 	}
-	return n, p.out.Flush()
+	return len(data), nil
 }

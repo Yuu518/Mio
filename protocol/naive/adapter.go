@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sagernet/sing/common/buf"
+
 	"mio/adapter/h2"
 	"mio/config"
 	"mio/protocol"
@@ -138,11 +140,13 @@ func (c *padded) Write(data []byte) (int, error) {
 		count := min(65535, len(data))
 		var size [1]byte
 		rand.Read(size[:])
-		frame := make([]byte, 3+count+int(size[0]))
+		frame := buf.Get(3 + count + int(size[0]))
 		binary.BigEndian.PutUint16(frame, uint16(count))
 		frame[2] = size[0]
 		copy(frame[3:], data[:count])
+		clear(frame[3+count:])
 		n, err := c.Conn.Write(frame)
+		buf.Put(frame)
 		if err != nil {
 			return total, err
 		}

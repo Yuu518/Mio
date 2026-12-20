@@ -28,10 +28,33 @@ func (b *Bandwidth) Share(other *Bandwidth) {
 	b.down.Store(other.down.Load())
 }
 
-func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, count *atomic.Uint64, rates *atomic.Pointer[ratelimit.Limiter], active *atomic.Int64, frameSize int, total *uint64) error {
-	buf := buffers.start(frameSize)
+type direction struct {
+	count  *atomic.Uint64
+	rates  *atomic.Pointer[ratelimit.Limiter]
+	active *atomic.Int64
+	total  *uint64
+}
+
+func (d direction) received(ctx context.Context, n int) error {
+	d.active.Store(time.Now().UnixNano())
+	if limit := d.rates.Load(); limit != nil {
+		return waitN(ctx, limit, n)
+	}
+	return nil
+}
+
+func (d direction) sent(n int) {
+	d.count.Add(uint64(n))
+	*d.total += uint64(n)
+}
+
+var spliceTCP func(context.Context, *net.TCPConn, *net.TCPConn, direction) (bool, error)
+
+func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction, buf []byte, frameSize int) error {
 	defer func() { buffers.release(buf) }()
-	_, plainTCP := to.(*net.TCPConn)
+	src, _ := from.(*net.TCPConn)
+	dst, plainTCP := to.(*net.TCPConn)
+	direct := spliceTCP != nil && src != nil && plainTCP && frameSize == 0
 	transferred := 0
 	for {
 		size := len(buf)
@@ -40,21 +63,26 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, count *atom
 		}
 		n, err := from.Read(buf[:size])
 		if n > 0 {
-			active.Store(time.Now().UnixNano())
-			limit := rates.Load()
-			if limit != nil {
-				if e := waitN(ctx, limit, n); e != nil {
-					return e
-				}
+			if e := d.received(ctx, n); e != nil {
+				return e
 			}
 			written, e := to.Write(buf[:n])
-			count.Add(uint64(written))
-			*total += uint64(written)
+			d.sent(written)
 			if e != nil {
 				return e
 			}
 			if written != n {
 				return io.ErrShortWrite
+			}
+			if direct && err == nil && n >= Small {
+				direct = false
+				if d.rates.Load() == nil && buffers.claim(Bulk, buffers.promotionReserve) {
+					handled, e := spliceTCP(ctx, src, dst, d)
+					buffers.spare.Add(Bulk)
+					if handled {
+						return e
+					}
+				}
 			}
 			switch len(buf) {
 			case Small:
@@ -64,7 +92,7 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, count *atom
 					transferred = 0
 				}
 			case medium, Large:
-				if len(buf) == Large && (!plainTCP || limit != nil) {
+				if len(buf) == Large && (!plainTCP || d.rates.Load() != nil) {
 					break
 				}
 				transferred = min(512<<10, transferred+n)
@@ -98,10 +126,12 @@ func (buffers *Buffers) Transfer(ctx context.Context, local, remote net.Conn, c 
 	}
 	results := make(chan result, 2)
 	go func() {
-		results <- result{remote, buffers.pump(ctx, local, remote, &c.Upload, &b.up, &active, 0, &total.Upload)}
+		up := direction{&c.Upload, &b.up, &active, &total.Upload}
+		results <- result{remote, buffers.pump(ctx, local, remote, up, take(buffers.small, Small), 0)}
 	}()
 	go func() {
-		results <- result{local, buffers.pump(ctx, remote, local, &c.Download, &b.down, &active, frameSize, &total.Download)}
+		down := direction{&c.Download, &b.down, &active, &total.Download}
+		results <- result{local, buffers.pump(ctx, remote, local, down, buffers.download(), frameSize)}
 	}()
 	timer := time.NewTimer(idle)
 	defer timer.Stop()

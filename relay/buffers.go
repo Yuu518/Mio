@@ -64,8 +64,8 @@ func (b *Buffers) claim(size int, reserve int64) bool {
 	return false
 }
 
-func (b *Buffers) start(frameSize int) []byte {
-	if frameSize > Small && b.claim(medium-Small, b.promotionReserve) {
+func (b *Buffers) download() []byte {
+	if b.claim(medium-Small, b.promotionReserve) {
 		return take(b.medium, medium)
 	}
 	return take(b.small, Small)

@@ -217,7 +217,11 @@ func (q *channel2022) WriteTo(data []byte, address string) (int, error) {
 	}
 	b := q.reply
 	if size := room.Front + len(data) + room.Rear; size > len(b) {
-		b = make([]byte, size)
+		b = buf.Get(size)
+		if b == nil {
+			return 0, fmt.Errorf("UDP reply too large: %d", size)
+		}
+		defer buf.Put(b)
 	}
 	if addr.Port() == 53 {
 		clear(b[:room.Front])

@@ -45,6 +45,7 @@ type Server struct {
 	ALPN         []string
 	Managed      func(Host) (Listener, error)
 	TCP          func(context.Context, net.Conn) error
+	Connected    func(net.Conn, net.Conn) (net.Conn, error)
 	TCPFrameSize int
 	Packet       func(context.Context, net.PacketConn) PacketHandler
 	Listen       func(net.PacketConn, Host) (Listener, error)

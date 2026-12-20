@@ -11,6 +11,7 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/common/uot"
+	"github.com/sagernet/sing/protocol/socks"
 
 	"mio/config"
 	"mio/protocol"
@@ -72,6 +73,16 @@ func PasswordAuth(in config.Inbound, c protocol.Credentials, h protocol.Handle) 
 
 func Target(d M.Socksaddr) protocol.Destination {
 	return protocol.Destination{IP: d.Addr.Unmap(), Domain: d.Fqdn, Port: d.Port}
+}
+
+func Connected(local, remote net.Conn) (net.Conn, error) {
+	if err := N.ReportConnHandshakeSuccess(local, remote); err != nil {
+		return nil, err
+	}
+	if c, ok := local.(*socks.LazyConn); ok {
+		return c.Conn, nil
+	}
+	return local, nil
 }
 
 func (h Handler) tcp(ctx context.Context, c net.Conn, src, dst M.Socksaddr) error {

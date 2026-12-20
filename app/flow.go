@@ -30,6 +30,7 @@ type flow struct {
 	counter   *accounting.Counter
 	release   func()
 	frameSize int
+	connected func(net.Conn, net.Conn) (net.Conn, error)
 }
 
 func (s *Server) begin(parent context.Context, addr string, source netip.Addr, id int64, token string, expected *protocol.Server, network string) (*flow, error) {
@@ -64,6 +65,7 @@ func (s *Server) begin(parent context.Context, addr string, source netip.Addr, i
 	}
 	f := &flow{log: log, ctx: ctx, cancel: cancel, a: a, query: route.Query{Inbound: n.name, Protocol: n.protocol, User: a.owner.ref, Network: network, Source: source}}
 	f.frameSize = n.serve.TCPFrameSize
+	f.connected = n.serve.Connected
 	f.counter, f.release, err = s.store.AcquireWithRate(n.name, id, n.rate)
 	if err != nil {
 		f.end()
@@ -238,6 +240,13 @@ func (f *flow) relay(local net.Conn, dst protocol.Destination) error {
 	remote, err := f.dial(dst)
 	if err != nil {
 		return err
+	}
+	if f.connected != nil {
+		local, err = f.connected(local, remote)
+		if err != nil {
+			remote.Close()
+			return err
+		}
 	}
 	s := f.a.server
 	if s.cfg.Route.BlockBitTorrent {

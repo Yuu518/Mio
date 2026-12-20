@@ -51,7 +51,6 @@ func Meter(ctx context.Context, c net.Conn, counter *accounting.Counter, b *Band
 	ctx, cancel := context.WithCancelCause(ctx)
 	m := &metered{cancel: cancel, Conn: c, ctx: ctx, counter: counter, bandwidth: b, idle: idle, release: release}
 	m.timer = time.AfterFunc(idle, func() { cancel(context.DeadlineExceeded) })
-	c.SetDeadline(time.Now().Add(idle))
 	context.AfterFunc(ctx, func() { m.Close() })
 	return m
 }
@@ -70,7 +69,6 @@ func (m *metered) Write(data []byte) (int, error) {
 		m.counter.Upload.Add(uint64(n))
 		m.upload.Add(uint64(n))
 		m.timer.Reset(m.idle)
-		m.Conn.SetDeadline(time.Now().Add(m.idle))
 	}
 	return n, err
 }
@@ -88,7 +86,6 @@ func (m *metered) Read(data []byte) (int, error) {
 		m.counter.Download.Add(uint64(n))
 		m.download.Add(uint64(n))
 		m.timer.Reset(m.idle)
-		m.Conn.SetDeadline(time.Now().Add(m.idle))
 	}
 	return n, err
 }

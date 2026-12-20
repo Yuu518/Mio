@@ -26,7 +26,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 	if err != nil {
 		return nil, err
 	}
-	return &protocol.Server{TCP: func(ctx context.Context, conn net.Conn) error {
+	return &protocol.Server{Connected: singbridge.Connected, TCP: func(ctx context.Context, conn net.Conn) error {
 		r := http.NewReader(conn)
 		first, err := r.Peek(1)
 		if err != nil {

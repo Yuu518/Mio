@@ -32,5 +32,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 	if err = svc.UpdateUsers(ids, keys, make([]int, len(ids))); err != nil {
 		return nil, err
 	}
-	return singbridge.Wrap(svc), nil
+	server := singbridge.Wrap(svc)
+	server.TCPFrameSize = vmess.WriteChunkSize
+	return server, nil
 }

@@ -30,7 +30,7 @@ func (Adapter) Client(p config.Proxy) (*protocol.Client, error) {
 				return nil, err
 			}
 			if cmd == 3 {
-				return &connected{&packet{c, w}, dst.String()}, nil
+				return &connected{&packet{c}, dst.String()}, nil
 			}
 			return c, nil
 		}
