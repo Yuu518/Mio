@@ -1,8 +1,20 @@
 # Mio Linux amd64 部署与恢复
 
-按 [README](../README.md#构建与快速检查) 构建 `dist/mio-linux-amd64`。部署时只需要这个二进制文件、配置和配置引用的资料。目标机器无需安装 Go。下文假设当前目录是仓库根目录，服务器为 Linux x86-64。
+[文档首页](README.md) · [配置参考](configuration/index.md) · [更新与回退](#更新与回退) · [异常恢复与日志](#异常恢复与日志)
+
+先[准备配置](#准备配置)，再根据手里的文件选择部署方式。以下示例面向 Linux x86-64，运行服务器无需安装 Go。
+
+| 已有文件 | 部署方式 |
+| --- | --- |
+| 按[构建说明](../README.md#构建与快速检查)生成的 `dist/mio-linux-amd64` | [前台运行](#前台运行)或[手动安装 systemd 单元](#使用-systemd) |
+| 包含 `install.sh`、`SHA256SUMS` 和 `mio` 的完整发行包 | [使用发行包](#使用发行包) |
+| 容器镜像 | [使用 Docker](#使用-docker) |
+
+单文件安装和发行包安装都使用 `/opt/mio`。在同一台机器上选用一种布局，避免覆盖现有文件或让多个进程打开同一状态库。
 
 ## 前台运行
+
+在仓库根目录检查并运行 DNS 示例。
 
 ```bash
 chmod +x dist/mio-linux-amd64
@@ -10,16 +22,41 @@ chmod +x dist/mio-linux-amd64
 ./dist/mio-linux-amd64 run -c configs/dns.yaml
 ```
 
-DNS 示例监听 `127.0.0.1:5354`，运行后状态库写入 `configs/data/state.db`。生产环境建议使用单独的工作目录。`-D /opt/mio` 默认加载 `/opt/mio/config.yaml`，配置里的相对路径也以该目录为准。省略 `-D` 时相对路径按 YAML 所在目录解析。`-state-dir` 只影响状态库。每个实例必须使用独立的数据库。
+示例监听 `127.0.0.1:5354`，状态库写入 `configs/data/state.db`。在另一终端[验证 UDP 和 TCP 查询](getting-started.md#独立-dns)，按 Ctrl+C 停止服务。正式部署时请使用单独的[工作目录](configuration/index.md#工作目录)。
 
 ## 准备配置
 
-[机器模式](../configs/xboard.yaml) 需要替换 `api.url`、`machine-id` 和 `api.token`。可以在 `api` 中用 `token-file: secrets/xboard-machine` 替代内联令牌，两者只能保留一个。配置和凭据应仅对管理员和运行用户可读。
+从下表选一份模板，复制后再修改。仅允许管理员和运行账户读取配置与凭据。
 
-- 机器模式可省略 `permissions`。指定节点时用 `nodes`，每个节点提供 `id` 和 `protocol`。机器和节点模式都可用 `permissions.ports` 限制面板端口。
-- [双协议模板](../deploy/linux/xboard-ss-snell.yaml) 只允许 Shadowsocks 和 Snell。请在面板选择 SS2022 加密方式和 Snell 版本。`sync.max-stale` 默认 `0s`，离线授权不设时限。
-- [本地入站](../configs/local.yaml) 需要 PEM 证书链、私钥和 UUID。[完整示例](../configs/full.yaml) 还引用 `rules/blocked.txt`，请将[规则文件](../configs/rules/blocked.txt)放到工作目录的对应位置。
-- **默认 `route.final` 为 `direct`。** 公网、私网、回环和 Tailscale 都使用相同路由。仅允许指定服务时，请配置 `route.rules` 并将 `route.final` 设为 `reject`。详见[配置参考](configuration.md)。
+| 模板 | 运行前准备 |
+| --- | --- |
+| [本地 VLESS](../configs/local.yaml) | PEM 证书链、私钥、用户 UUID 文件 |
+| [DNS](../configs/dns.yaml) | 确认回环端口空闲、上游可达 |
+| [XBoard 机器](../configs/xboard.yaml) | 替换地址、机器编号和令牌，按需[限制端口](configuration/panel/permissions.md#ports) |
+| [XBoard 双协议](../deploy/linux/xboard-ss-snell.yaml) | 填写机器凭据，在面板选择 Shadowsocks 加密方式和 Snell 版本 |
+| [指定节点](configuration/panel/index.md#指定节点) | 准备服务端令牌，填写节点 ID、协议和所需证书 |
+| [完整示例](../configs/full.yaml) | 按需保留各段，准备凭据、证书和[规则文件](../configs/rules/blocked.txt)，替换示例源地址 |
+
+上线前检查[默认直连范围](configuration/route/index.md#final)、[日志中的用户信息](configuration/log.md#level)以及[面板离线授权期限](configuration/panel/sync.md#max-stale)。
+
+## 使用发行包
+
+适用于包含 [安装脚本](../deploy/linux/install.sh) 的完整发行包，需要 systemd 249 或更高版本。从解压目录运行，保留包内文件原样。脚本会检查文件校验清单和 CPU 架构。
+
+```bash
+sudo ./install.sh install
+```
+
+不带配置时只安装程序和管理工具。将配置另存为 `node.yaml`，把它引用的凭据、证书和规则放到 `/opt/mio` 下的相应目录。确认 `mio` 用户能读取这些文件，再检查、应用并查看服务状态。
+
+```bash
+sudo mioctl check node.yaml
+sudo mioctl apply node.yaml
+sudo mioctl status
+sudo mioctl logs -n 50
+```
+
+已用脚本安装时，在新包目录执行 `sudo ./install.sh upgrade`。`sudo mioctl rollback` 切回上一版程序，`sudo mioctl restore` 恢复上一份配置。两者都需要对应的历史版本可用。
 
 ## 使用 Docker
 
@@ -36,7 +73,9 @@ docker run -d --name mio --network host --stop-timeout 60 \
 
 ## 使用 systemd
 
-以下步骤用于全新安装。已有 `mio` 用户、单元或安装脚本管理的符号链接时，请先核对现有布局。不要直接覆盖指向旧版本目录的链接。将已填写的配置保存为 `node.yaml`，并准备好所需文件。
+以下命令在仓库根目录执行，用于手动安装单个二进制文件。将配置保存为 `node.yaml`。如已有 `mio` 用户、服务单元或版本链接，请先核对现有布局。
+
+### 安装文件
 
 ```bash
 sudo useradd --system --user-group --no-create-home --home-dir /opt/mio/data --shell /usr/sbin/nologin mio
@@ -53,7 +92,9 @@ sudo install -o root -g mio -m 0640 node.yaml /opt/mio/config.yaml
 sudo -u mio /opt/mio/mio check -D /opt/mio
 ```
 
-检查会校验本地凭据、资源预算、协议初始化、DNS 和本地规则，检查状态库所在目录和已有文件的访问权限。不会启动监听、创建数据库、拉取面板或下载远程规则。日志输出到文件时，检查成功可能没有终端输出，退出码为 0。检查失败请先修复再继续。
+[配置检查](configuration/index.md#检查)成功后再启动服务。使用文件日志时以退出码为准。服务启动后还需确认实际端口绑定和面板同步结果。
+
+### 启动服务
 
 [服务模板](../deploy/linux/mio.service) 使用独立的 journald 命名空间。下面的命令适用于 systemd 254 及以上。249 至 253 请先在单元中移除 `RestartSteps` 和 `RestartMaxDelaySec` 并改用固定的 `RestartSec=30s`。
 
@@ -70,9 +111,9 @@ sudo systemctl status mio.service
 
 ## 更新与回退
 
-同一格式下，本地凭据、常规路由、并发拨号及 `log.level` 可热重载，失败时保留运行中的配置。修改其他日志设置、全局预算、DNS、面板、状态库、超时或 `route.dial-timeout` 需要重启。修改面板令牌后先确认同步成功，再依赖离线快照。
+仅修改配置时先查看[热重载范围](configuration/index.md#生效方式)。如果通过 `mioctl` 安装，请按[发行包流程](#使用发行包)更新。
 
-**新版只接受新 YAML。** 升级前按新示例单独准备 `node.yaml`，核对节点名称和数据库实际路径。以下命令用于上面的单文件部署。先以服务用户运行候选版本检查，失败时不要停服。
+以下命令用于手动安装的 systemd 服务。升级前按[迁移说明](configuration/index.md#迁移配置)单独准备 `node.yaml`，核对节点名称和数据库实际路径。先以服务用户运行候选版本检查，失败时不要停服。
 
 ```bash
 sudo install -o root -g root -m 0755 dist/mio-linux-amd64 /opt/mio/mio.next
@@ -113,6 +154,6 @@ sudo journalctl --namespace=mio -u mio.service --since "10 minutes ago" --no-pag
 sudo grep -F '[123456]' /opt/mio/data/mio.log
 ```
 
-按输出方式选择其中一条。排障后将级别调回日常值。详见[日志分级和排障示例](configuration.md#日志级别与示例)。
+按输出方式选择其中一条。排障后将级别调回日常值。详见[日志分级和排障示例](configuration/log.md#按连接排查)。
 
 进程异常退出后 systemd 自动重启。服务主循环向看门狗发送心跳，超时为 90 秒。正常停止使用 SIGTERM，默认核心关停预算为 15 秒，systemd 等待 60 秒。调大 `timeouts.shutdown` 时请同步增加 `TimeoutStopSec`。异常终止可能损失最后一次检查点之后的增量。遇到数据库错误时先停服并保留原库。

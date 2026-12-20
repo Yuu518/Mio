@@ -1,8 +1,10 @@
 # Mio
 
-Mio 是使用 Go 编写的服务端代理核心，支持本地多入站、TCP 与 UDP 转发、XBoard V1 和 V2。当前为开发版。[本地示例](configs/local.yaml) 监听回环地址，面板节点默认使用面板下发的地址和端口，可用 `permissions.ports` 限定端口。Trojan 和 VMess 也可在本地配置 [Unix 套接字和端口监听](docs/protocols.md#unix-套接字和端口监听)。
+[文档首页](docs/README.md) · [快速开始](docs/getting-started.md) · [配置参考](docs/configuration/index.md) · [Linux 部署](docs/linux.md)
 
-**升级前请按[配置参考](docs/configuration.md)重写 YAML。** 新版只接受新格式。公网、私网、回环和 Tailscale 目标统一由 `route.rules` 和 `route.final` 决定。默认 `final: direct` 允许用户连接服务器可达的内网和本机服务，需要隔离时请显式写拒绝规则，或只列出允许的目标并设 `final: reject`。
+Mio 是使用 Go 编写的服务端代理核心，支持本地多入站、TCP 与 UDP 转发、XBoard V1 和 V2。当前为开发版。[本地示例](configs/local.yaml) 监听回环地址，面板节点默认使用面板下发的地址和端口，可用 `permissions.ports` 限定端口。Trojan 和 VMess 也可在本地配置 [Unix 套接字和端口监听](docs/configuration/shared/listen.md#unix-套接字和端口监听)。
+
+**升级前请按[迁移说明](docs/configuration/index.md#迁移配置)更新 YAML。** 新版只接受新格式。公网、私网、回环和 Tailscale 目标统一由 `route.rules` 和 `route.final` 决定。默认 `final: direct` 允许用户连接服务器可达的内网和本机服务，需要隔离时请显式写拒绝规则，或只列出允许的目标并设 `final: reject`。
 
 ## Linux 部署
 
@@ -56,7 +58,7 @@ inbounds:
     password: "<替换为生成的 Base64 密钥>"
 ```
 
-[完整配置](configs/full.yaml) 展示所有分组、12 种协议、三种 Snell 认证和 Tailscale 分流。它引用[本地规则](configs/rules/blocked.txt)及部署目录的证书和凭据。各字段的默认值、适用范围和重载要求见[配置参考](docs/configuration.md)。
+[完整配置](configs/full.yaml) 展示所有分组、12 种协议、三种 Snell 认证和 Tailscale 分流。它引用[本地规则](configs/rules/blocked.txt)及部署目录的证书和凭据。各字段的默认值、适用范围和重载要求见[配置参考](docs/configuration/index.md)。
 
 | 示例 | 用途 |
 | --- | --- |
@@ -65,11 +67,11 @@ inbounds:
 | [XBoard 机器模式](configs/xboard.yaml) | 填写面板地址、机器编号和机器令牌。`permissions` 可省略 |
 | [XBoard 双协议模式](deploy/linux/xboard-ss-snell.yaml) | 只允许 Shadowsocks 和 Snell 协议族，面板选择加密方式和协议版本。使用面板用户共享限速、设备限制和离线快照 |
 
-- [协议和面板配置说明](docs/protocols.md) 列出 12 类入站、三种 Snell 认证、Hysteria 2、传输选项、证书授权和当前限制。Snell 使用 [reF1nd-main](https://github.com/reF1nd/sing-snell/tree/reF1nd-main) 的 `b932e92962e3`。
+- [本地入站](docs/configuration/inbound/index.md#type)列出各协议的监听方式和用户凭据。面板下发的节点另见 [XBoard 配置](docs/configuration/panel/index.md)和[证书授权](docs/configuration/panel/tls.md)。Snell 使用 [reF1nd-main](https://github.com/reF1nd/sing-snell/tree/reF1nd-main) 的 `b932e92962e3`。
 - 默认允许协议支持的 TCP 和 UDP 转发。UDP 每个会话最多同时连接 32 个目标。全局会话、套接字、来源 IP、用户和返回队列有独立约束。监听端口使用的传输协议取决于入站类型。
 - `dns.servers` 支持 `udp://`、`tcp://`、`tls://`、`https://`、`h3://`、`quic://` 简写。未指定上游时代理域名使用系统解析器，独立 DNS 监听需配置上游。内存缓存按记录 TTL 主动过期，使用负缓存时受 `negative-ttl-max` 限制。
 - `route.concurrent-dial` 默认开启。`route.dial-timeout` 默认 5 秒，涵盖解析和所有拨号尝试。A 和 AAAA 分别返回后，去重并按规则筛选目标地址，首个成功连接接收业务数据。设为 false 后按地址逐个拨号。路由支持域名、后缀、关键词、正则、IP 和来源网段、端口、用户和入站匹配，以及直连、拒绝和绑定源地址的具名直连出口。
-- `route.block-bittorrent` 默认关闭。开启后拦截 TCP 明文 BT 握手、UDP Tracker 连接请求、常见 uTP 建连包和 DHT 查询，识别范围见[配置参考](docs/configuration.md)。
+- `route.block-bittorrent` 默认关闭。开启后拦截 TCP 明文 BT 握手、UDP Tracker 连接请求、常见 uTP 建连包和 DHT 查询，识别范围见 [BitTorrent 拦截](docs/configuration/route/index.md#block-bittorrent)。
 - 每两秒检查 YAML 和启用的本地凭据文件的时间戳及大小。准备失败保留原配置。可以更新本地监听器、用户、限速、证书、路由和并发拨号设置。改密及撤销会关闭该用户的连接。`log.level` 可以热重载。修改其他日志设置、全局资源限制、超时、状态库设置、DNS 与面板接入参数需要重启。
 - TCP 转发每个方向从 8 KiB 开始，累计传输 64 KiB 后按预算尝试升级到 64 KiB。写入原生 TCP 连接且没有限速的方向，在此后再传输 512 KiB 且单次读取至少 32 KiB 时，可升级到 128 KiB。写入协议封装连接时最多使用 64 KiB。
 - `limits.buffers.tcp-relay` 限制活动 TCP 缓冲，至少覆盖每条流 16 KiB。TCP 与 UDP 共用 `limits.buffers.idle` 限制闲置缓冲。UDP 回包按缓冲容量占用 `limits.buffers.udp-queue`。协议库、内核缓冲和用户表另占内存。
@@ -93,7 +95,7 @@ log:
     compress: true
 ```
 
-- `level` 支持 `off`、`error`、`warn`、`info`、`debug`。`info` 每条 TCP 连接和每个新 UDP 目标记录一次结果。`debug` 增加来源地址、认证、DNS、路由、拨号尝试和关闭统计。`format` 支持 `text` 和 `json`，每行一条。详见[各级日志示例](docs/configuration.md#日志级别与示例)。
+- `level` 支持 `off`、`error`、`warn`、`info`、`debug`。`info` 每条 TCP 连接和每个新 UDP 目标记录一次结果。`debug` 增加来源地址、认证、DNS、路由、拨号尝试和关闭统计。`format` 支持 `text` 和 `json`，每行一条。详见[各级日志示例](docs/configuration/log.md#文本日志)。
 - `time-zone` 省略或设为 `local` 时跟随服务器时区。在 `log` 下设置 `time-zone: "+0800"` 可固定使用东八区。发往 journald 的日志由系统记录时间。
 - `output` 支持 `stdout`、`stderr` 或文件路径。文件模式下运行日志写入文件，文件写入故障会限频报告到标准错误。相对路径按 `-D` 工作目录解析，未设置时按 YAML 所在目录解析，`-state-dir` 只影响数据库。首次运行自动创建缺失的子目录。运行账户需要在日志目录中创建、重命名和删除文件的权限。请为每个进程指定独立的文件。
 - 旧配置请删除 `log.access`，保留该字段会导致检查失败。排障时将 `log.level` 调至 `debug`，重现问题后按连接 ID 筛选，再改回日常级别。
@@ -183,7 +185,11 @@ panels:
 
 迁移已有节点时，在每个节点下用 `name` 保留原面板条目名称，同时保持 URL、令牌和节点设置不变，以便复用离线快照和待上报流量。新节点可省略名称，Mio 会用面板名和 ID 生成稳定的名称，例如 `main-2`。
 
-面板需支持[独立协议凭据](docs/protocols.md#xboard)。升级前请先完成 XBoard 数据库迁移。首次启动会清除旧认证快照，需要在线同步。用户须刷新原订阅。V2 机器模式从面板拉取成员，共享机器凭据和控制连接。只接入一个节点时，在 `nodes` 中保留一项，使用服务端令牌。`nodes` 和 `machine-id` 互斥。生产接入需要 HTTPS。支持 HTTP 条件拉取、WebSocket 通知或增量同步。REALITY、VLESS 额外解密、XHTTP、mKCP、Shadowsocks 插件与自定义出口的字段见[协议说明](docs/protocols.md)。
+Mio 自动识别旧版 UUID 和[独立协议凭据](docs/configuration/panel/compatibility.md#独立协议凭据)。[切换凭据格式](docs/configuration/panel/compatibility.md#迁移)时需要全量同步。用户凭据或 SS2022 机器密钥发生变化时，受影响的用户需要刷新订阅。
+
+V2 机器模式从面板拉取成员，共享机器凭据和控制连接。只接入一个节点时，在 `nodes` 中保留一项，使用服务端令牌。`nodes` 和 `machine-id` 互斥。生产接入需要 HTTPS。支持 HTTP 条件拉取、WebSocket 通知或增量同步。
+
+[REALITY、XHTTP、mKCP 和 Shadowsocks 插件](docs/configuration/panel/compatibility.md#传输映射) · [VLESS 额外解密](docs/configuration/inbound/vless.md#decryption-file) · [面板自定义出口](docs/configuration/panel/outbound.md)
 
 默认从 `state.path` 加载加密的节点配置和用户记录，再在后台联系面板。连接失败时沿用上次确认的授权，`sync.max-stale` 默认为 `0s`，表示不设离线时限。对停用时效有要求的节点可改为 `6h` 等正值。断网期间无法获知新撤销，恢复同步后按面板结果更新并关闭失效会话。内存索引和数据库按用户增量更新，未变化的用户记录不重写。此设置与 DNS 持久化相互独立。
 
@@ -191,7 +197,7 @@ V2 自动识别认证方式、配置格式和流量回执，无需增加配置�
 
 ## 验证与待办
 
-[双机压测工具](tools/bench/README.md) 可从 Windows 控制端对两台隔离的 Linux amd64 测试机执行第三阶段验收。支持本地回环演练、OpenSSH 和 GCP IAP。逐秒采样和分阶段结果自动保存到控制端。生产二进制不包含压测入口。
+[双机压测工具](tools/bench/README.md) 可从 Windows 控制端对两台隔离的 Linux amd64 测试机进行压测。支持本地回环演练、OpenSSH 和 GCP IAP。逐秒采样和分阶段结果自动保存到控制端。生产二进制不包含压测入口。
 
 ```sh
 go vet ./...
@@ -202,7 +208,7 @@ go test -run '^$' -bench '^Benchmark(Acquire|Checkpoint|FlowChurn|UDPReply|Snell
 
 测试在回环地址启动客户端、目标端、DNS 和模拟面板，使用临时状态库。竞态检测需要支持 cgo 的工具链。TCP 基准比较单路、16 路以及 16 路叠加 4080 名模拟用户计量的场景。压力测试的写入间隔分别为 10、10 和 100 毫秒。Snell 6 基准单独测量加密链路的上传和下载。所有回环测试都不经过物理网卡。
 
-验证范围见[验收记录](docs/validation.md)。同区 Linux 双机内网短测中，六种协议的 20 路上传、下载分别超过 10 Gbit/s。单连接、UDP 回显和公网性能需单独看待。SS2022 和 Snell 6 已完成 [XBoard 与 sing-box 订阅联调](docs/xboard-integration.md)。公开证书签发、其他客户端及 7 天长稳仍需验证。Hysteria 1 不在计划内。
+公开证书签发、其他客户端及 7 天长稳仍需验证。Hysteria 1 不在计划内。
 
 ## 目录
 
