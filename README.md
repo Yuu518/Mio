@@ -58,7 +58,7 @@ inbounds:
     password: "<替换为生成的 Base64 密钥>"
 ```
 
-[完整配置](configs/full.yaml) 展示所有分组、12 种协议、三种 Snell 认证和 Tailscale 分流。它引用[本地规则](configs/rules/blocked.txt)及部署目录的证书和凭据。各字段的默认值、适用范围和重载要求见[配置参考](docs/configuration/index.md)。
+[完整配置](configs/full.yaml) 展示所有分组、13 类本地入站、三种 Snell 认证和 Tailscale 分流。使用 [`mixed` 入站](docs/configuration/inbound/mixed.md) 可在同一端口接收 HTTP 和 SOCKS5 代理请求。完整配置引用[本地规则](configs/rules/blocked.txt)及部署目录的证书和凭据。各字段的默认值、适用范围和重载要求见[配置参考](docs/configuration/index.md)。
 
 | 示例 | 用途 |
 | --- | --- |
