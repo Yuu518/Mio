@@ -67,7 +67,14 @@ jobs:
             --label "org.opencontainers.image.version=$VERSION" \
             --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" dist
           for platform in ${PLATFORMS//,/ }; do
-            docker run --rm --platform "$platform" --pull never --network none --tmpfs /opt/mio/data:mode=1777 \
+            run=(docker run --rm --platform "$platform" --pull never --network none)
+            "${run[@]}" --entrypoint /bin/sh "$IMAGE:$VERSION" -ec \
+              'test -s /etc/alpine-release && test "$(id -u):$(id -g)" = "0:0"'
+            expected=$(sha256sum "dist/mio-linux-${platform#linux/}")
+            actual=$("${run[@]}" --entrypoint sha256sum "$IMAGE:$VERSION" /usr/local/bin/mio)
+            test "${actual%% *}" = "${expected%% *}"
+            test "$("${run[@]}" "$IMAGE:$VERSION" --version)" = "Mio $VERSION"
+            "${run[@]}" --tmpfs /opt/mio/data:mode=0700 \
               --mount "type=bind,src=$PWD/configs/dns.yaml,dst=/opt/mio/config.yaml,readonly" \
               "$IMAGE:$VERSION" check
           done

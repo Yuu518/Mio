@@ -62,14 +62,20 @@ sudo mioctl logs -n 50
 
 推送 `vX.Y.Z` 格式的 Git 标签会触发[发布工作流](../.github/workflows/docker.yml)。工作流分别构建并检查 `linux/amd64` 和 `linux/arm64` 镜像，全部通过后将两个架构一起发布到 GHCR 的版本标签和 `latest`。Docker 会按宿主机架构选择镜像，无需在 Compose 中指定 `platform`。
 
-镜像默认以非 root 用户执行 `mio -D . run`。将配置和凭据放入宿主机的 `/opt/mio`，配置文件命名为 `config.yaml`。下面的示例使用当前用户的 UID 和 GID，需确保该用户能读取配置并写入状态目录。使用宿主机网络时，监听地址和端口直接作用于宿主机。
+`v1.0.0` 和 `v1.0.1` 只提供 amd64 镜像。部署前可用 `docker buildx imagetools inspect ghcr.io/yuu518/mio:latest` 查看当前标签支持的架构。
+
+从 `v1.0.1` 起，镜像基于 Alpine Linux，默认以容器内的 root 用户（`0:0`）执行 `mio -D . run`。将配置和凭据放入宿主机的 `/opt/mio`，配置文件命名为 `config.yaml`。容器可以修改挂载目录中的文件。使用宿主机网络时，监听地址和端口直接作用于宿主机。
 
 ```bash
 image=ghcr.io/yuu518/mio:latest
-docker run --rm --user "$(id -u):$(id -g)" -v /opt/mio:/opt/mio "$image" check
+docker run --rm -v /opt/mio:/opt/mio "$image" check
 docker run -d --name mio --network host --stop-timeout 60 \
-  --user "$(id -u):$(id -g)" -v /opt/mio:/opt/mio "$image"
+  -v /opt/mio:/opt/mio "$image"
 ```
+
+可用 `docker exec -it mio /bin/sh` 进入运行中的容器排查问题。[Compose 示例](../deploy/docker/docker-compose.yml) 显式设置了 `user: "0:0"`，即使使用 `v1.0.0` 镜像也会以 root 启动。更新 Compose 文件后，执行 `docker compose up -d --force-recreate mio` 重建已有容器。
+
+如需使用非 root 用户，修改 Compose 的 `user`，或在两条 `docker run` 命令中都加上 `--user UID:GID`。该用户需要能读取配置和凭据、写入状态库。启用文件日志时，还需授予该用户在日志目录中创建、重命名和删除文件的权限。
 
 ## 使用 systemd
 
