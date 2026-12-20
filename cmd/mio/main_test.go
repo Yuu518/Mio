@@ -248,15 +248,14 @@ func TestServiceNotifications(t *testing.T) {
 	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	load := func() (config.Config, error) { return config.Load(file) }
-	c, err := load()
+	c, err := config.Load(file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, file, c, load, m) }()
+	go func() { done <- run(ctx, c, m) }()
 	for _, want := range []string{"READY=1", "WATCHDOG=1", "STOPPING=1"} {
 		if want == "STOPPING=1" {
 			cancel()

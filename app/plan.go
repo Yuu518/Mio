@@ -6,17 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
-	"reflect"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"mio/accounting"
 	"mio/adapter/xtransport"
 	"mio/config"
-	"mio/logging"
 	"mio/panel/xboard"
 	"mio/protocol"
 	"mio/relay"
@@ -56,8 +52,6 @@ type node struct {
 	scope                          string
 	panelName                      string
 	routes                         *route.Table
-	extra                          []config.Rule
-	outbounds                      []config.Outbound
 	dns                            []dnsRule
 	remote                         map[int64][]netip.Addr
 
@@ -67,6 +61,8 @@ type node struct {
 	tcp, udp, multiplex     bool
 	wire                    [32]byte
 	tls                     *tls.Config
+	files                   certificateFiles
+	certDigest              certificateDigest
 	users                   userindex.Index[int64, *user]
 	panel                   *xboard.Snapshot
 	expires                 time.Time
@@ -75,11 +71,9 @@ type node struct {
 }
 
 type plan struct {
-	nodes           map[string]*node
-	sockets         map[string]string
-	table           *route.Table
-	concurrent      bool
-	blockBitTorrent bool
+	nodes   map[string]*node
+	sockets map[string]string
+	table   *route.Table
 }
 
 type dnsRule struct {
@@ -94,26 +88,22 @@ func (p *plan) routes(addr string) *route.Table {
 	return p.table
 }
 func (n *node) policy(t *route.Table, snap *xboard.Snapshot) error {
-	if snap != nil {
-		n.extra = snap.Rules
-		n.outbounds = snap.Outbounds
-		for _, d := range snap.DNS {
-			var c config.Config
-			c.Route.Final = "reject"
-			c.Route.Rules = []config.Rule{d.Match}
-			table, err := route.New(c)
-			if err != nil {
-				return err
-			}
-			n.dns = append(n.dns, dnsRule{table, d.Server})
+	for _, d := range snap.DNS {
+		var c config.Config
+		c.Route.Final = "reject"
+		c.Route.Rules = []config.Rule{d.Match}
+		table, err := route.New(c)
+		if err != nil {
+			return err
 		}
+		n.dns = append(n.dns, dnsRule{table, d.Server})
 	}
 	var err error
-	n.routes, err = t.With(n.extra, n.outbounds)
+	n.routes, err = t.With(snap.Rules, snap.Outbounds)
 	return err
 }
 
-func build(c config.Config, previous *plan, lookup protocol.Lookup) (*plan, error) {
+func build(c config.Config, lookup protocol.Lookup) (*plan, error) {
 	if lookup == nil && (len(c.Inbounds) > 0 || len(c.Panels) > 0) {
 		return nil, errors.New("missing protocol registry")
 	}
@@ -131,14 +121,10 @@ func build(c config.Config, previous *plan, lookup protocol.Lookup) (*plan, erro
 	if err != nil {
 		return nil, err
 	}
-	p := &plan{nodes: make(map[string]*node), table: table, concurrent: c.Route.Concurrent, blockBitTorrent: c.Route.BlockBitTorrent}
+	p := &plan{nodes: make(map[string]*node), table: table}
 	for _, in := range c.Inbounds {
 		if !in.Active() {
 			continue
-		}
-		var old *node
-		if previous != nil {
-			old = previous.nodes[in.Listen]
 		}
 		adapter, err := lookup(in.Protocol)
 		if err != nil {
@@ -151,7 +137,7 @@ func build(c config.Config, previous *plan, lookup protocol.Lookup) (*plan, erro
 		if err != nil {
 			return nil, fmt.Errorf("inbound %s: %w", in.Name, err)
 		}
-		n, err := makeNode(in, cred, old, adapter, nil)
+		n, err := makeNode(in, cred, nil, adapter, nil)
 		if err != nil {
 			return nil, fmt.Errorf("inbound %s: %w", in.Name, err)
 		}
@@ -197,45 +183,16 @@ func makeNode(in config.Inbound, cred protocol.Credentials, old *node, adapter p
 	if in.Host != "" && in.Transport == "h2" {
 		n.hosts = append([]string{in.Host}, in.Hosts...)
 	}
-	var cert, key []byte
 	if in.TLS != nil {
-		cert, key = in.TLS.Cert, in.TLS.Key
-		if len(cert) == 0 && len(key) == 0 {
-			var err error
-			cert, err = config.ReadFile(in.TLS.CertFile, 1<<20)
-			if err != nil {
-				return nil, err
-			}
-			key, err = config.ReadFile(in.TLS.KeyFile, 1<<20)
-			if err != nil {
-				return nil, err
-			}
-		}
-		pair, err := tls.X509KeyPair(cert, key)
-		if err != nil {
+		if err := n.loadCertificate(in.TLS, old); err != nil {
 			return nil, err
-		}
-		if pair.Leaf != nil && (time.Now().Before(pair.Leaf.NotBefore) || time.Now().After(pair.Leaf.NotAfter)) {
-			return nil, errors.New("certificate outside validity period")
-		}
-		n.tls = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
-		keys, err := echKeys(in.TLS)
-		if err != nil {
-			return nil, err
-		}
-		if len(keys) > 0 {
-			n.tls.MinVersion = tls.VersionTLS13
-			n.tls.EncryptedClientHelloKeys = keys
 		}
 	}
-	layer, err := xtransport.New(in, cert, key)
+	layer, err := xtransport.New(in)
 	if err != nil {
 		return nil, err
 	}
 	n.transportLayer = layer
-	if in.Transport == "xhttp" {
-		n.tls = nil
-	}
 	if err := n.prepareUsers(in, cred, old); err != nil {
 		return nil, err
 	}
@@ -272,62 +229,4 @@ func makeNode(in config.Inbound, cred protocol.Credentials, old *node, adapter p
 		}
 	}
 	return n, nil
-}
-
-func (s *Server) Reload(c config.Config) error {
-	s.reload.Lock()
-	defer s.reload.Unlock()
-	s.control.Lock()
-	defer s.control.Unlock()
-	if s.closed || s.ctx.Err() != nil {
-		return net.ErrClosed
-	}
-	a := s.cfg
-	a.Log.Level = c.Log.Level
-	if a.Log != c.Log {
-		return logging.NewError("restart_required", "changing log settings other than log.level requires a restart")
-	}
-	if a.Route.Strategy != c.Route.Strategy {
-		return logging.NewError("restart_required", "changing route.strategy requires a restart")
-	}
-	if a.Limits != c.Limits || a.Timeouts != c.Timeouts || a.State != c.State || a.Route.DialTimeout != c.Route.DialTimeout || !reflect.DeepEqual(a.DNS, c.DNS) || !reflect.DeepEqual(a.Panels, c.Panels) {
-		return logging.NewError("restart_required", "changing limits, timeouts, route.dial-timeout, panels, DNS or state requires a restart")
-	}
-	p, err := build(c, s.current.Load(), s.lookup)
-	if err != nil {
-		return err
-	}
-	s.workers.Add(1)
-	defer s.workers.Done()
-	s.control.Unlock()
-	err = p.table.Prepare(s.ctx, s.db)
-	s.control.Lock()
-	if err != nil {
-		return err
-	}
-	if s.closed || s.ctx.Err() != nil {
-		return net.ErrClosed
-	}
-	for addr, n := range s.current.Load().nodes {
-		if strings.HasPrefix(n.name, "xboard:") {
-			if p.nodes[addr] != nil {
-				return fmt.Errorf("address %s already used by XBoard", addr)
-			}
-			copy := *n
-			if err = copy.policy(p.table, nil); err != nil {
-				return err
-			}
-			p.nodes[addr] = &copy
-		}
-	}
-	applyLog, err := logging.PrepareLevel(s.logHandler, c.Log.Level)
-	if err != nil {
-		return err
-	}
-	if err = s.apply(p); err != nil {
-		return err
-	}
-	applyLog()
-	s.watchRules(p.table)
-	return nil
 }

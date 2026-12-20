@@ -257,7 +257,7 @@ func (a *association) WriteTo(buf []byte, address string) (int, error) {
 	if len(buf) > 65507 {
 		return 0, io.ErrShortBuffer
 	}
-	if a.a.server.current.Load().blockBitTorrent && bittorrent.Packet(buf) {
+	if a.a.server.cfg.Route.BlockBitTorrent && bittorrent.Packet(buf) {
 		return 0, dialer.ErrRejected
 	}
 	p, err := a.open(address)

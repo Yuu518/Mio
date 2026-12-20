@@ -100,7 +100,7 @@ transport:
 | `seed` | 空 | 可选，与客户端保持一致 |
 | `header.type` | `none` | `none`、`dns`、`dtls`、`srtp`、`utp`、`wechat-video`、`wechat`、`wireguard` |
 
-同端口修改 XHTTP 或 mKCP 监听参数、替换 XHTTP 证书需要重启。只修改用户时可以保留监听器。
+修改 XHTTP 或 mKCP 的监听参数、本地用户配置后需要重启。在原路径替换 XHTTP 的 TLS 证书和私钥后，新握手自动使用通过验证的证书。
 
 ## QUIC
 

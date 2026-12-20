@@ -183,52 +183,6 @@ func TestConnectionLog(t *testing.T) {
 	}
 }
 
-func TestLogReload(t *testing.T) {
-	cfg, _ := fixture(t, "snell6")
-	cfg.Log.Level = "off"
-	var output bytes.Buffer
-	l, err := logging.Open(cfg.Log, &output, false)
-	check(t, err)
-	defer l.Close()
-	previous := slog.Default()
-	slog.SetDefault(l.Logger)
-	defer slog.SetDefault(previous)
-	s, err := Start(cfg, builtin.Lookup)
-	check(t, err)
-	defer s.Close()
-	cfg.Log.Level = "debug"
-	check(t, s.Reload(cfg))
-	if !logging.DebugEnabled() {
-		t.Fatal("debug did not activate")
-	}
-	bad := cfg
-	bad.Log.Level = "off"
-	bad.Log.Format = "json"
-	if s.Reload(bad) == nil || !logging.DebugEnabled() {
-		t.Fatal("failed reload changed logger")
-	}
-	bad = cfg
-	bad.Log.Level = "off"
-	bad.Route.Final = "unknown"
-	if s.Reload(bad) == nil || !logging.DebugEnabled() {
-		t.Fatal("invalid route changed logger")
-	}
-	c := connectTest(t, s, "snell6", nil, echo(t))
-	exchange(t, c, []byte("hello"))
-	cfg.Log.Level = "warn"
-	check(t, s.Reload(cfg))
-	exchange(t, c, []byte("after"))
-	c.Close()
-	cfg.Log.Level = "off"
-	check(t, s.Reload(cfg))
-	l.Error("should be silent")
-	check(t, s.Close())
-	check(t, l.Close())
-	if data := output.String(); !strings.Contains(data, "[TCP] test user=alice --> ") || !strings.Contains(data, "[auth] authenticated user=alice") || strings.Contains(data, "[TCP] closed") || strings.Contains(data, "should be silent") {
-		t.Fatal(data)
-	}
-}
-
 func TestFailureVisibility(t *testing.T) {
 	for _, level := range []string{"warn", "info", "debug"} {
 		t.Run(level, func(t *testing.T) {

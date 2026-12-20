@@ -154,7 +154,7 @@ func TestShadowsocksSingleKey(t *testing.T) {
 	}
 }
 
-func TestShadowsocksUDPReload(t *testing.T) {
+func TestShadowsocksUDPRestart(t *testing.T) {
 	cfg, _ := fixture(t, "ss128")
 	in := cfg.Inbounds[0]
 	s, err := Start(cfg, builtin.Lookup)
@@ -175,7 +175,7 @@ func TestShadowsocksUDPReload(t *testing.T) {
 		check(t, err)
 		defer c.Close()
 		check(t, raw.SetDeadline(time.Now().Add(time.Second)))
-		_, err = c.WriteTo([]byte("reload"), net.UDPAddrFromAddrPort(dst))
+		_, err = c.WriteTo([]byte("probe"), net.UDPAddrFromAddrPort(dst))
 		check(t, err)
 		data := make([]byte, 2048)
 		n, _, err := c.ReadFrom(data)
@@ -186,14 +186,16 @@ func TestShadowsocksUDPReload(t *testing.T) {
 			return
 		}
 		check(t, err)
-		if string(data[:n]) != "reload" {
+		if string(data[:n]) != "probe" {
 			t.Fatal("unexpected response")
 		}
 	}
 	probe(string(old), true)
 	next := base64.StdEncoding.EncodeToString([]byte("new-test-key-123"))
 	check(t, os.WriteFile(in.Users[0].Key, []byte(next), 0600))
-	check(t, s.Reload(cfg))
+	probe(string(old), true)
+	s = restartServer(t, s, cfg)
+	addr = s.ports[loopback].pc.LocalAddr().String()
 	probe(next, true)
 	probe(string(old), false)
 }
@@ -249,7 +251,6 @@ func TestRepeatedSessionDrain(t *testing.T) {
 		if string(data[:n]) != "udp" {
 			t.Fatal("unexpected payload")
 		}
-		check(t, s.Reload(cfg))
 		exchange(t, stream, []byte("ok"))
 		check(t, s.Close())
 		stream.Close()
@@ -365,11 +366,10 @@ func TestHysteria(t *testing.T) {
 			check(t, err)
 			defer s.Close()
 			addr := s.ports[loopback].pc.LocalAddr()
-			original := s.current.Load()
 			cert := in.TLS
 			in.TLS = nil
-			if err := s.Reload(cfg); err == nil || s.current.Load() != original {
-				t.Fatal("reload removed required TLS")
+			if Check(cfg, builtin.Lookup) == nil {
+				t.Fatal("accepted missing TLS")
 			}
 			in.TLS = cert
 			if bad, e := testclient.Connect(addr, tc, "wrong", obfs); e == nil {
@@ -404,11 +404,15 @@ func TestHysteria(t *testing.T) {
 				t.Fatal(up, down)
 			}
 			check(t, os.WriteFile(in.Users[0].Password, []byte("new-password"), 0600))
-			check(t, s.Reload(cfg))
-			if conn, e := client.TCP(tcp); e == nil {
-				conn.Close()
+			s = restartServer(t, s, cfg)
+			addr = s.ports[loopback].pc.LocalAddr()
+			if bad, e := testclient.Connect(addr, tc, testUUID, obfs); e == nil {
+				bad.Close()
 				t.Fatal("revoked QUIC user accepted")
 			}
+			updated, err := testclient.Connect(addr, tc, "new-password", obfs)
+			check(t, err)
+			updated.Close()
 		})
 	}
 }

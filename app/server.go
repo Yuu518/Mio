@@ -28,7 +28,6 @@ import (
 )
 
 type Server struct {
-	logHandler          slog.Handler
 	warnings            warningLimiter
 	managed             map[string]*port
 	started             time.Time
@@ -39,7 +38,6 @@ type Server struct {
 	queued              atomic.Int64
 	sockets             atomic.Int64
 	lookup              protocol.Lookup
-	stopRules           context.CancelFunc
 	db                  *kv.DB
 	cfg                 config.Config
 	ctx                 context.Context
@@ -48,7 +46,6 @@ type Server struct {
 	closeDone           chan struct{}
 	closeErr            error
 	panelErr            error
-	reload              sync.Mutex
 	control             sync.Mutex
 	closed              bool
 	current             atomic.Pointer[plan]
@@ -103,7 +100,7 @@ func Check(c config.Config, lookup protocol.Lookup) error {
 			return err
 		}
 	}
-	if _, err := build(c, nil, lookup); err != nil {
+	if _, err := build(c, lookup); err != nil {
 		return err
 	}
 	r, err := resolver.New(c.DNS)
@@ -126,7 +123,7 @@ func StartContext(parent context.Context, c config.Config, lookup protocol.Looku
 	if err != nil {
 		return nil, err
 	}
-	p, err := build(c, nil, lookup)
+	p, err := build(c, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +144,6 @@ func StartContext(parent context.Context, c config.Config, lookup protocol.Looku
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s := &Server{managed: map[string]*port{}, started: time.Now(), ports: map[string]*port{}, perIP: map[netip.Addr]int{}, cfg: c, db: db, lookup: lookup, ctx: ctx, cancel: cancel, store: store, resolver: r, active: make(map[*session]bool), listeners: make(map[string]net.Listener), failures: make(chan error, 1)}
-	s.logHandler = slog.Default().Handler()
 	s.buffers = buffers
 	s.closeDone = make(chan struct{})
 	s.current.Store(p)
@@ -163,7 +159,15 @@ func StartContext(parent context.Context, c config.Config, lookup protocol.Looku
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
-	s.watchRules(p.table)
+	table := p.table
+	s.workers.Go(func() { table.Watch(ctx, db) })
+	watchCertificates := false
+	for _, n := range p.nodes {
+		if n.files.cert != "" {
+			watchCertificates = true
+			break
+		}
+	}
 	s.workers.Go(s.reportWarnings)
 	monitorExpiry := false
 	for _, p := range c.Panels {
@@ -181,6 +185,7 @@ func StartContext(parent context.Context, c config.Config, lookup protocol.Looku
 		}
 		cached := s.restorePanel(client, archive)
 		monitorExpiry = monitorExpiry || p.MaxStale > 0
+		watchCertificates = watchCertificates || p.TLS != nil && p.TLS.CertFile != ""
 		s.workers.Go(func() {
 			if err := s.syncPanel(client, archive, cached); err != nil {
 				s.mu.Lock()
@@ -189,19 +194,13 @@ func StartContext(parent context.Context, c config.Config, lookup protocol.Looku
 			}
 		})
 	}
+	if watchCertificates {
+		s.workers.Go(s.watchCertificates)
+	}
 	if monitorExpiry {
 		s.workers.Go(s.watchExpiry)
 	}
 	return s, nil
-}
-
-func (s *Server) watchRules(table *route.Table) {
-	if s.stopRules != nil {
-		s.stopRules()
-	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	s.stopRules = cancel
-	s.workers.Go(func() { table.Watch(ctx, s.db) })
 }
 
 func (s *Server) Errors() <-chan error { return s.failures }
@@ -370,7 +369,7 @@ func (a *session) process(ctx context.Context, n *node) {
 			return
 		}
 	}
-	if n.tls != nil {
+	if n.tls != nil && n.transport != "xhttp" {
 		server := tls.Server(c, n.tls)
 		if err := server.HandshakeContext(ctx); err != nil {
 			a.handshakeFailed("tls", err)

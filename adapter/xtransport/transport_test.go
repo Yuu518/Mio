@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
@@ -43,11 +42,11 @@ func TestTransports(t *testing.T) {
 					in.KCP.Header.Type = "srtp"
 				}
 			}
-			layer, err := New(in, nil, nil)
+			layer, err := New(in)
 			if err != nil {
 				t.Fatal(err)
 			}
-			srv, err := layer.Listen(ctx, addr.String())
+			srv, err := layer.Listen(ctx, addr.String(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,21 +108,17 @@ func TestXHTTPTLS(t *testing.T) {
 	addr := src.Listener.Addr().String()
 	pair := src.TLS.Certificates[0]
 	src.Close()
-	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	cert, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
-	layer, err := New(config.Inbound{Transport: "xhttp", Path: "/split", TLS: &config.TLS{}}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
+	layer, err := New(config.Inbound{Transport: "xhttp", Path: "/split", TLS: &config.TLS{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := layer.Listen(t.Context(), addr)
+	l, err := layer.Listen(t.Context(), addr, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &pair, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +144,7 @@ func TestReality(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := &config.Reality{Target: target.Listener.Addr().String(), ServerName: "example.com", Key: base64.RawURLEncoding.EncodeToString(key.Bytes()), ShortID: "abcd"}
-	layer, err := New(config.Inbound{Reality: spec}, nil, nil)
+	layer, err := New(config.Inbound{Reality: spec})
 	if err != nil {
 		t.Fatal(err)
 	}

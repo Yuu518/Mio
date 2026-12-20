@@ -35,7 +35,7 @@ inbounds:
 
 ### uuid 和 password
 
-**均必填。** 每个用户提供一组 UUID 和密码，支持 `uuid-file` 和 `password-file`。更新用户集合或凭据会重建该监听器。
+**均必填。** 每个用户提供一组 UUID 和密码，支持 `uuid-file` 和 `password-file`。修改本地用户或凭据后需要重启 Mio。
 
 ### certificate 和 private-key
 

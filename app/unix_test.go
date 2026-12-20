@@ -166,28 +166,32 @@ func TestUnixLocal(t *testing.T) {
 	held, err := net.Listen("tcp", loopback)
 	check(t, err)
 	defer held.Close()
-	if err := s.Reload(load(held.Addr().String(), "b.sock")); err == nil {
+	check(t, s.Close())
+	if other, err := Start(load(held.Addr().String(), "b.sock"), builtin.Lookup); err == nil {
+		other.Close()
 		t.Fatal("accepted occupied port")
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "b.sock")); !os.IsNotExist(err) {
 		t.Fatal("socket leaked on rollback", err)
 	}
-	connect("unix", path)
-	check(t, s.Reload(load(loopback, "a.sock")))
+	s = restartServer(t, s, load(loopback, "a.sock"))
 	addr := s.listeners[loopback].Addr().String()
 	connect("tcp", addr)
 	connect("unix", path)
-	check(t, s.Reload(load(loopback, "")))
+	s = restartServer(t, s, load(loopback, ""))
 	if len(s.listeners) != 1 || s.listeners[path] != nil {
-		t.Fatal("stale socket after reload")
+		t.Fatal("stale socket after restart")
 	}
 	check(t, os.WriteFile(path, []byte("occupied"), 0600))
-	if err := s.Reload(load(loopback, "a.sock")); err == nil {
+	check(t, s.Close())
+	if other, err := Start(load(loopback, "a.sock"), builtin.Lookup); err == nil {
+		other.Close()
 		t.Fatal("accepted occupied socket path")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "occupied" {
 		t.Fatal("existing file changed", err)
 	}
-	connect("tcp", addr)
+	s = restartServer(t, s, load(loopback, ""))
+	connect("tcp", s.listeners[loopback].Addr().String())
 }

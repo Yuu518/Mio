@@ -62,4 +62,4 @@ inbounds:
       password-file: secrets/hysteria2-obfs
 ```
 
-替换用户密码或 TLS 证书可以复用监听器。同端口修改 QUIC 窗口、固定带宽或混淆参数需重启。
+在原路径替换 TLS 证书和私钥后自动生效。修改本地用户密码、QUIC 窗口、固定带宽或混淆参数需要重启。

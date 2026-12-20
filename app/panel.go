@@ -144,9 +144,6 @@ func (s *Server) renew(snap *xboard.Snapshot, ttl time.Duration) bool {
 	if snap.Len() == 0 {
 		return true
 	}
-	if cert := snap.Inbound.TLS; cert != nil && cert.CertFile != "" {
-		return false
-	}
 	s.control.Lock()
 	defer s.control.Unlock()
 	if s.closed {

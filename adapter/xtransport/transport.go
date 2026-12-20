@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -25,7 +26,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	xtls "github.com/xtls/xray-core/transport/internet/tls"
 
 	"mio/config"
 )
@@ -35,6 +35,7 @@ type Transport struct {
 	reality *reality.Config
 	server  *native.Config
 	key     [32]byte
+	tls     bool
 }
 
 func (t *Transport) Same(other *Transport) bool {
@@ -76,7 +77,7 @@ func serverConfig(r *config.Reality) (*reality.Config, error) {
 	return &reality.Config{Dest: r.Target, Type: "tcp", PrivateKey: raw, ShortIds: [][]byte{id}, ServerNames: []string{r.ServerName}}, nil
 }
 
-func New(in config.Inbound, cert, key []byte) (*Transport, error) {
+func New(in config.Inbound) (*Transport, error) {
 	if in.Reality == nil && in.Transport != "xhttp" && in.Transport != "mkcp" {
 		return nil, nil
 	}
@@ -111,11 +112,11 @@ func New(in config.Inbound, cert, key []byte) (*Transport, error) {
 		if t.reality != nil {
 			t.stream.SecuritySettings = t.reality
 		}
-		if len(cert) > 0 {
+		if in.TLS != nil {
 			if len(in.TLS.ECH) > 0 || in.TLS.ECHFile != "" {
 				return nil, errors.New("XHTTP cannot apply ECH keys")
 			}
-			t.stream.SecuritySettings = &xtls.Config{Certificate: []*xtls.Certificate{{Certificate: cert, Key: key, OneTimeLoading: true}}, NextProtocol: []string{"h2", "http/1.1"}, MinVersion: "1.2"}
+			t.tls = true
 		}
 	case "mkcp":
 		k := in.KCP
@@ -156,7 +157,7 @@ func New(in config.Inbound, cert, key []byte) (*Transport, error) {
 	if t.reality != nil && t.stream == nil {
 		t.server = t.reality.GetREALITYConfig()
 	}
-	raw, err := json.Marshal([]any{in.Transport, in.XHTTP, in.KCP, in.Host, in.Path, in.Reality, cert, key})
+	raw, err := json.Marshal([]any{in.Transport, in.XHTTP, in.KCP, in.Host, in.Path, in.Reality, t.tls})
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +172,19 @@ type listener struct {
 	ready  chan net.Conn
 }
 
-func (t *Transport) Listen(ctx context.Context, addr string) (net.Listener, error) {
+type serverTLS struct {
+	config *tls.Config
+}
+
+func (s serverTLS) WrapConnServer(_ context.Context, c net.Conn) (net.Conn, error) {
+	return tls.Server(c, s.config), nil
+}
+
+func (s serverTLS) WrapConnClient(context.Context, net.Conn, *xn.Destination, *internet.MaskDialer) (net.Conn, error) {
+	return nil, errors.New("server TLS cannot dial")
+}
+
+func (t *Transport) Listen(ctx context.Context, addr string, certificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)) (net.Listener, error) {
 	a, err := netip.ParseAddrPort(addr)
 	if err != nil || a.Port() == 0 {
 		return nil, errors.New("XHTTP and mKCP require a fixed IP port")
@@ -184,6 +197,10 @@ func (t *Transport) Listen(ctx context.Context, addr string) (net.Listener, erro
 		bind = kcp.ListenKCP
 	}
 	stream := *t.stream
+	if t.tls {
+		cfg := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}, GetCertificate: certificate, SessionTicketsDisabled: true}
+		stream.FinalMask = internet.NewFinalMask([]internet.TCPMask{serverTLS{cfg}}, nil, nil)
+	}
 	l.Listener, err = bind(ctx, xn.IPAddress(a.Addr().AsSlice()), xn.Port(a.Port()), &stream, func(parent context.Context, c stat.Connection) {
 		var client net.Conn = c
 		if !k {

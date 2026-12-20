@@ -38,7 +38,7 @@ Mio 可以直接从 YAML 读取本地用户，也可以从 XBoard 同步节点�
 ## 运维与验证
 
 - [前台运行](linux.md#前台运行) · [Docker](linux.md#使用-docker) · [systemd](linux.md#使用-systemd) · [发行包与 mioctl](linux.md#使用发行包)
-- [命令行和工作目录](configuration/index.md#检查) · [热重载范围](configuration/index.md#生效方式) · [排查连接失败](configuration/log.md#按连接排查)
+- [命令行和工作目录](configuration/index.md#检查) · [配置生效方式](configuration/index.md#生效方式) · [排查连接失败](configuration/log.md#按连接排查)
 - [Unix 套接字与 Cloudflare Tunnel](configuration/shared/listen.md#unix-套接字和端口监听) · [面板自定义出口](configuration/panel/outbound.md)
 - [XBoard 凭据迁移](configuration/panel/compatibility.md#迁移) · [双机压测工具](../tools/bench/README.md)
 

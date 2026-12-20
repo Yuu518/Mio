@@ -42,7 +42,7 @@ func TestECHHandshake(t *testing.T) {
 		t.Fatal("ECH rejected")
 	}
 	opt.ECH = []byte("invalid")
-	if s.Reload(cfg) == nil {
+	if Check(cfg, builtin.Lookup) == nil {
 		t.Fatal("broken ECH bundle accepted")
 	}
 }

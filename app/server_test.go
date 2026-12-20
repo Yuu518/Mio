@@ -22,7 +22,6 @@ import (
 
 	"mio/accounting"
 	"mio/config"
-	"mio/logging"
 	"mio/protocol/builtin"
 	"mio/protocol/testclient"
 	"mio/testutil"
@@ -171,7 +170,16 @@ func TestProtocols(t *testing.T) {
 	}
 }
 
-func TestReloadAndRevocation(t *testing.T) {
+func restartServer(t *testing.T, s *Server, cfg config.Config) *Server {
+	t.Helper()
+	check(t, s.Close())
+	next, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	t.Cleanup(func() { check(t, next.Close()) })
+	return next
+}
+
+func TestUserCredentialsRequireRestart(t *testing.T) {
 	dst := echo(t)
 	cfg, tc := fixture(t, "vless")
 	s, err := Start(cfg, builtin.Lookup)
@@ -180,35 +188,15 @@ func TestReloadAndRevocation(t *testing.T) {
 	c := connectTest(t, s, "vless", tc, dst)
 	data := []byte("alive")
 	exchange(t, c, data)
-	next := cfg
-	next.Route.Concurrent = false
-	check(t, s.Reload(next))
-	if s.current.Load().concurrent {
-		t.Fatal("concurrent-dial did not reload")
-	}
-	next.Route.Strategy = config.OnlyIPv6
-	if err := s.Reload(next); logging.Reason(err) != "restart_required" {
-		t.Fatal("changing strategy must require a restart", err)
-	}
-	next.Route.Strategy = ""
-	next.Route.DialTimeout = time.Second
-	if s.Reload(next) == nil || s.current.Load().concurrent {
-		t.Fatal("accepted new dial timeout or lost active plan")
-	}
-	exchange(t, c, data)
 	file := cfg.Inbounds[0].Users[0].UUID
 	check(t, os.WriteFile(file, []byte("invalid"), 0600))
-	if s.Reload(cfg) == nil {
+	if Check(cfg, builtin.Lookup) == nil {
 		t.Fatal("bad UUID accepted")
 	}
 	exchange(t, c, data)
-	check(t, os.WriteFile(file, []byte(testUUID), 0600))
-	cfg.Inbounds[0].Users[0].Rate.Upload = "10Mbps"
-	cfg.Inbounds[0].Users[0].MaxConnections = 1
-	check(t, s.Reload(cfg))
-	exchange(t, c, data)
 	check(t, os.WriteFile(file, []byte(strings.Replace(testUUID, "b287", "9999", 1)), 0600))
-	check(t, s.Reload(cfg))
+	exchange(t, connectTest(t, s, "vless", tc, dst), data)
+	s = restartServer(t, s, cfg)
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("revoked user still active")
 	}
@@ -219,7 +207,7 @@ func TestReloadAndRevocation(t *testing.T) {
 	}
 }
 
-func TestNamedUserReload(t *testing.T) {
+func TestNamedUserRestart(t *testing.T) {
 	dir := testutil.Dir(t)
 	load := func(one, two string) config.Config {
 		t.Helper()
@@ -250,9 +238,10 @@ route:
 	dst := echo(t)
 	c := connectTest(t, s, "snell6", nil, dst)
 	exchange(t, c, []byte("one"))
-	check(t, s.Reload(load(bob, alice)))
+	s = restartServer(t, s, load(bob, alice))
+	c = connectTest(t, s, "snell6", nil, dst)
 	exchange(t, c, []byte("two"))
-	check(t, s.Reload(load(bob, strings.Replace(alice, "alice", "carol", 1))))
+	s = restartServer(t, s, load(bob, strings.Replace(alice, "alice", "carol", 1)))
 	if _, err := c.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
 		t.Fatal("renamed user was not revoked")
 	}
@@ -336,7 +325,7 @@ func TestShutdownDeadlineAndDrain(t *testing.T) {
 	}
 }
 
-func TestShutdownCancelsBlockedReload(t *testing.T) {
+func TestShutdownCancelsBeforeControlLock(t *testing.T) {
 	cfg, _ := fixture(t, "snell6")
 	s, err := Start(cfg, builtin.Lookup)
 	check(t, err)
@@ -347,7 +336,7 @@ func TestShutdownCancelsBlockedReload(t *testing.T) {
 	select {
 	case <-s.ctx.Done():
 	case <-time.After(time.Second):
-		t.Error("shutdown waited for reload before cancelling")
+		t.Error("shutdown waited for the control lock before cancelling")
 	}
 	s.control.Unlock()
 	check(t, <-done)

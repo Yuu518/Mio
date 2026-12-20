@@ -38,6 +38,16 @@ func (p *port) close() {
 	})
 }
 
+func (s *Server) certificate(addr string) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		n := s.current.Load().nodes[addr]
+		if n == nil || n.tls == nil {
+			return nil, net.ErrClosed
+		}
+		return &n.tls.Certificates[0], nil
+	}
+}
+
 func (s *Server) host(addr string, service *protocol.Server) protocol.Host {
 	parent := context.WithValue(s.ctx, packetKey{}, packetOrigin{s, addr, service})
 	return protocol.Host{Context: parent, Packet: handlePacket, Stream: func(ctx context.Context, id int64, ip netip.Addr, c net.Conn, dst protocol.Destination) error {
@@ -58,13 +68,7 @@ func (s *Server) host(addr string, service *protocol.Server) protocol.Host {
 			}
 			return n.tls.EncryptedClientHelloKeys, nil
 		},
-		Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			n := s.current.Load().nodes[addr]
-			if n == nil || n.tls == nil {
-				return nil, net.ErrClosed
-			}
-			return &n.tls.Certificates[0], nil
-		},
+		Certificate: s.certificate(addr),
 		Authenticate: func(password string) string {
 			n := s.current.Load().nodes[addr]
 			if n == nil || n.serve.Authenticate == nil || !n.expires.IsZero() && !time.Now().Before(n.expires) {
@@ -100,7 +104,7 @@ func (s *Server) host(addr string, service *protocol.Server) protocol.Host {
 				}
 				f.end()
 			})
-			if s.current.Load().blockBitTorrent {
+			if s.cfg.Route.BlockBitTorrent {
 				c = bittorrent.GuardWrites(c)
 			}
 			return c, nil
@@ -168,7 +172,7 @@ func (s *Server) bind(next *plan) (map[string]net.Listener, map[string]*port, er
 			if n.plugin != nil {
 				ln, err = sip003.Listen(s.ctx, addr, *n.plugin)
 			} else if n.transportLayer.Listener() {
-				ln, err = n.transportLayer.Listen(s.ctx, addr)
+				ln, err = n.transportLayer.Listen(s.ctx, addr, s.certificate(addr))
 			} else {
 				ln, err = net.Listen("tcp", addr)
 			}

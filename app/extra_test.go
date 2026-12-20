@@ -91,7 +91,8 @@ func testProxyInboundAuthentication(t *testing.T, kind string) {
 
 	anonymous, err := config.Decode([]byte(base), dir)
 	check(t, err)
-	check(t, s.Reload(anonymous))
+	s = restartServer(t, s, anonymous)
+	addr = s.listeners[loopback].Addr().String()
 	if kind != "socks" {
 		request("http-anonymous", "http", nil, plain, http.StatusOK)
 		request("connect-anonymous", "http", nil, secure, http.StatusOK)
@@ -115,7 +116,8 @@ func testProxyInboundAuthentication(t *testing.T, kind string) {
 	tunnel, err := client.TCP(c, echo(t))
 	check(t, err)
 	exchange(t, tunnel, []byte("anonymous"))
-	check(t, s.Reload(cfg))
+	s = restartServer(t, s, cfg)
+	addr = s.listeners[loopback].Addr().String()
 	if _, err := tunnel.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
 		t.Fatal("anonymous connection survived authentication change")
 	}
@@ -167,12 +169,12 @@ route:
 	alice := connect("alice", "test")
 	exchange(t, alice, []byte("one"))
 	write("bob")
-	if s.Reload(cfg) == nil {
+	if Check(cfg, builtin.Lookup) == nil {
 		t.Fatal("accepted duplicate mixed username from file")
 	}
 	exchange(t, alice, []byte("two"))
 	write("carol")
-	check(t, s.Reload(cfg))
+	s = restartServer(t, s, cfg)
 	if _, err := alice.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
 		t.Fatal("renamed mixed user was not revoked")
 	}
@@ -185,7 +187,7 @@ route:
 		return s.streams == 0
 	})
 	if cfg.Inbounds[0].Users[0].Username != path {
-		t.Fatal("reload lost the username file")
+		t.Fatal("restart lost the username file")
 	}
 	check(t, s.store.Checkpoint())
 	for name, want := range map[string]uint64{"alice": 6, "carol": 5, "bob": 0} {

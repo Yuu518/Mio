@@ -14,6 +14,7 @@ import (
 )
 
 func TestDNSRejectWithWarmCache(t *testing.T) {
+	dir := testutil.Dir(t)
 	var hits atomic.Int64
 	upstream := testdns.Serve(t, func(string, uint16) testdns.Reply { hits.Add(1); return testdns.Reply{Address: "192.0.2.1", TTL: 30} })
 	cfg, err := config.Decode([]byte(fmt.Sprintf(`dns:
@@ -21,8 +22,12 @@ func TestDNSRejectWithWarmCache(t *testing.T) {
   listener:
     enabled: true
     listen: 127.0.0.1:0
-`, upstream)), testutil.Dir(t))
+`, upstream)), dir)
 	check(t, err)
+	path := filepath.Join(dir, "denied")
+	check(t, os.WriteFile(path, []byte("other.example"), 0600))
+	cfg.Route.Sets = []config.RuleSet{{Name: "denied", Type: "local", Format: "domain-suffix", Path: path}}
+	cfg.Route.Rules = []config.Rule{{Sets: []string{"denied"}, Action: "reject"}}
 	s, err := Start(cfg, nil)
 	check(t, err)
 	defer s.Close()
@@ -36,8 +41,12 @@ func TestDNSRejectWithWarmCache(t *testing.T) {
 		}
 	}
 	query(testdns.A, testdns.Success)
-	cfg.Route.Rules = []config.Rule{{Suffix: []string{"denied.example"}, Action: "reject"}}
-	check(t, s.Reload(cfg))
+	check(t, os.WriteFile(path, []byte("denied.example"), 0600))
+	eventually(t, func() bool {
+		code, err := testdns.Query(s.dns[0].Addr, "sub.denied.example.", testdns.A)
+		check(t, err)
+		return code == testdns.NXDomain
+	})
 	for _, typ := range []uint16{testdns.A, testdns.AAAA, testdns.TXT, testdns.HTTPS} {
 		query(typ, testdns.NXDomain)
 	}

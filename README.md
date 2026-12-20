@@ -40,7 +40,7 @@ mio check -D /srv/mio -c conf/node.yaml
 mio -D /srv/mio run -c conf/node.yaml
 ```
 
-此时 YAML 中的 `secrets/token` 指向 `/srv/mio/secrets/token`。密钥、证书、本地规则、插件和缓存的相对路径都从工作目录解析，自动重载时沿用该目录。绝对路径保持原样。`-state-dir` 优先指定 `state.path` 的根目录，设置 `-D` 后也能写作 `-state-dir data`。
+此时 YAML 中的 `secrets/token` 指向 `/srv/mio/secrets/token`。密钥、证书、本地规则、插件和缓存的相对路径都从工作目录解析。绝对路径保持原样。`-state-dir` 优先指定 `state.path` 的根目录，设置 `-D` 后也能写作 `-state-dir data`。
 
 省略 `-D` 时，配置文件中的相对路径沿用 YAML 所在目录，插件和显式指定的 `-state-dir` 仍要求绝对路径。仓库中的示例都设置了 `state.path: data/state.db`。新安装的服务通过 `-D .` 选择工作目录，数据库位置由 YAML 指定。独立进程须使用各自的状态库。密钥、证书、令牌、运行状态请放在仓库之外，示例可复制到部署目录后再填写。
 
@@ -58,7 +58,7 @@ inbounds:
     password: "<替换为生成的 Base64 密钥>"
 ```
 
-[完整配置](configs/full.yaml) 展示所有分组、13 类本地入站、三种 Snell 认证和 Tailscale 分流。使用 [`mixed` 入站](docs/configuration/inbound/mixed.md) 可在同一端口接收 HTTP 和 SOCKS5 代理请求。完整配置引用[本地规则](configs/rules/blocked.txt)及部署目录的证书和凭据。各字段的默认值、适用范围和重载要求见[配置参考](docs/configuration/index.md)。
+[完整配置](configs/full.yaml) 展示所有分组、13 类本地入站、三种 Snell 认证和 Tailscale 分流。使用 [`mixed` 入站](docs/configuration/inbound/mixed.md) 可在同一端口接收 HTTP 和 SOCKS5 代理请求。完整配置引用[本地规则](configs/rules/blocked.txt)及部署目录的证书和凭据。各字段的默认值、适用范围和生效方式见[配置参考](docs/configuration/index.md)。
 
 | 示例 | 用途 |
 | --- | --- |
@@ -73,7 +73,7 @@ inbounds:
 - [`route.strategy`](docs/configuration/route/index.md#strategy) 控制 TCP 和 UDP 出站的地址族偏好。省略时并发查询 A 和 AAAA，无固定偏好。可选 `prefer-ipv4`、`prefer-ipv6`、`only-ipv4`、`only-ipv6`。
 - `route.concurrent-dial` 默认开启，首个成功连接接收业务数据。指定优先级时只在同一地址族内并发拨号。设为 `false` 后逐个拨号。`route.dial-timeout` 默认 5 秒，涵盖解析和所有拨号尝试。路由支持域名、后缀、关键词、正则、IP 和来源网段、端口、用户和入站匹配，以及直连、拒绝和绑定源地址的具名直连出口。
 - `route.block-bittorrent` 默认关闭。开启后拦截 TCP 明文 BT 握手、UDP Tracker 连接请求、常见 uTP 建连包和 DHT 查询，识别范围见 [BitTorrent 拦截](docs/configuration/route/index.md#block-bittorrent)。
-- 每两秒检查 YAML 和启用的本地凭据文件的时间戳及大小。准备失败保留原配置。可以更新本地监听器、用户、限速、证书、路由规则和并发拨号设置。改密及撤销会关闭该用户的连接。`log.level` 可以热重载。修改 `route.strategy`、其他日志设置、全局资源限制、超时、状态库设置、DNS 与面板接入参数需要重启。
+- 修改 YAML 或本地用户凭据后需要重启。Mio 每 2 秒检查运行中使用的 TLS 证书链和配套私钥，验证通过后供新握手使用。[规则集内容](docs/configuration/route/rule-set.md)和 [XBoard 数据](docs/configuration/panel/sync.md)各自独立更新。
 - TCP 转发每个方向从 8 KiB 开始，累计传输 64 KiB 后按预算尝试升级到 64 KiB。写入原生 TCP 连接且没有限速的方向，在此后再传输 512 KiB 且单次读取至少 32 KiB 时，可升级到 128 KiB。写入协议封装连接时最多使用 64 KiB。
 - `limits.buffers.tcp-relay` 限制活动 TCP 缓冲，至少覆盖每条流 16 KiB。TCP 与 UDP 共用 `limits.buffers.idle` 限制闲置缓冲。UDP 回包按缓冲容量占用 `limits.buffers.udp-queue`。协议库、内核缓冲和用户表另占内存。
 - 流量计数器按用户 ID 分为 64 个分区，节点与用户共同标识一份账目。转发时只更新内存计数。`state.traffic-checkpoint-interval` 默认每 5 秒汇总增量，按数据库键排序后每批最多写入 512 条 bbolt 记录。写入失败只恢复未提交的增量，暂缓新流并在后台重试。异常退出可能损失最后一次检查点后的增量。

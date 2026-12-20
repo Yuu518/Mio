@@ -253,12 +253,14 @@ wait_recovery "$before"
 echo 'PASS watchdog recovery'
 
 before=$(pid)
-install -o root -g mio -m 0640 "$temp/bad.yaml" "$config/config.yaml"
+sed 's/action: reject/action: direct/' "$temp/a.yaml" > "$temp/changed.yaml"
+install -o root -g mio -m 0640 "$temp/changed.yaml" "$config/config.yaml"
 sleep 3
+probe 15358
+install -o root -g mio -m 0640 "$temp/bad.yaml" "$config/config.yaml"
 if mioctl restart; then exit 1; fi
 [[ $(pid) == "$before" ]]
 probe 15358
-mioctl logs -p warning -n 10 | grep 'reload declined'
 mioctl logs -n 50 | grep -F '[Mio] started' | tail -n 1
 if systemctl restart "$service"; then exit 1; fi
 sleep 2

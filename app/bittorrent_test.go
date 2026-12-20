@@ -32,18 +32,22 @@ func TestBitTorrentTCP(t *testing.T) {
 			check(t, err)
 			defer s.Close()
 			var client *testclient.Hysteria
-			if kind == "hysteria2" {
-				client, err = testclient.Connect(s.ports[loopback].pc.LocalAddr(), tc, testUUID, "")
-				check(t, err)
-				defer client.Close()
-			}
+			defer func() {
+				if client != nil {
+					client.Close()
+				}
+			}()
 			l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 			check(t, err)
 			defer l.Close()
 			dial := func() net.Conn {
 				t.Helper()
-				if client == nil {
+				if kind != "hysteria2" {
 					return connectTest(t, s, kind, tc, l.Addr().(*net.TCPAddr).AddrPort())
+				}
+				if client == nil {
+					client, err = testclient.Connect(s.ports[loopback].pc.LocalAddr(), tc, testUUID, "")
+					check(t, err)
 				}
 				c, err := client.TCP(l.Addr().String())
 				check(t, err)
@@ -62,8 +66,14 @@ func TestBitTorrentTCP(t *testing.T) {
 				{true, "\x13", "\x13"},
 				{false, handshake, handshake},
 			} {
-				cfg.Route.BlockBitTorrent = sample.enabled
-				check(t, s.Reload(cfg))
+				if cfg.Route.BlockBitTorrent != sample.enabled {
+					cfg.Route.BlockBitTorrent = sample.enabled
+					if client != nil {
+						client.Close()
+						client = nil
+					}
+					s = restartServer(t, s, cfg)
+				}
 				c := dial()
 				defer c.Close()
 				check(t, l.SetDeadline(time.Now().Add(3*time.Second)))
@@ -115,8 +125,14 @@ func TestBitTorrentTCP(t *testing.T) {
 	}
 }
 
-func TestBitTorrentUDPReload(t *testing.T) {
+func TestBitTorrentUDP(t *testing.T) {
+	t.Run("enabled", func(t *testing.T) { testBitTorrentUDP(t, true) })
+	t.Run("disabled", func(t *testing.T) { testBitTorrentUDP(t, false) })
+}
+
+func testBitTorrentUDP(t *testing.T, enabled bool) {
 	cfg, _ := fixture(t, "snell6")
+	cfg.Route.BlockBitTorrent = enabled
 	s, err := Start(cfg, builtin.Lookup)
 	check(t, err)
 	defer s.Close()
@@ -144,10 +160,11 @@ func TestBitTorrentUDPReload(t *testing.T) {
 			t.Fatalf("unexpected datagram from %v: %q", from, data[:n])
 		}
 	}
-	send(a, ping)
-	receive(a, ping)
-	cfg.Route.BlockBitTorrent = true
-	check(t, s.Reload(cfg))
+	if !enabled {
+		send(a, ping)
+		receive(a, ping)
+		return
+	}
 	send(a, ping)
 	send(b, "\x00\x00\x04\x17\x27\x10\x19\x80\x00\x00\x00\x00abcd")
 	send(a, "still open")
@@ -157,8 +174,4 @@ func TestBitTorrentUDPReload(t *testing.T) {
 	}
 	send(b, "second")
 	receive(b, "second")
-	cfg.Route.BlockBitTorrent = false
-	check(t, s.Reload(cfg))
-	send(b, ping)
-	receive(b, ping)
 }

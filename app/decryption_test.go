@@ -36,8 +36,8 @@ func TestVLESSDecryption(t *testing.T) {
 	check(t, err)
 	exchange(t, conn, []byte("extra encryption"))
 	in.Decryption = "mlkem768x25519plus.native.0s.invalid"
-	if s.Reload(cfg) == nil {
+	if Check(cfg, builtin.Lookup) == nil {
 		t.Fatal("accepted invalid decryption key")
 	}
-	exchange(t, conn, []byte("after failed update"))
+	exchange(t, conn, []byte("after failed check"))
 }
