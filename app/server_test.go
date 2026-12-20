@@ -22,6 +22,7 @@ import (
 
 	"mio/accounting"
 	"mio/config"
+	"mio/logging"
 	"mio/protocol/builtin"
 	"mio/protocol/testclient"
 	"mio/testutil"
@@ -185,6 +186,11 @@ func TestReloadAndRevocation(t *testing.T) {
 	if s.current.Load().concurrent {
 		t.Fatal("concurrent-dial did not reload")
 	}
+	next.Route.Strategy = config.OnlyIPv6
+	if err := s.Reload(next); logging.Reason(err) != "restart_required" {
+		t.Fatal("changing strategy must require a restart", err)
+	}
+	next.Route.Strategy = ""
 	next.Route.DialTimeout = time.Second
 	if s.Reload(next) == nil || s.current.Load().concurrent {
 		t.Fatal("accepted new dial timeout or lost active plan")

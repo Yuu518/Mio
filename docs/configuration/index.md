@@ -79,11 +79,13 @@ mio run -D /opt/mio
 | 变更 | 生效时间 |
 | --- | --- |
 | `log.level` | 重载成功后生成的日志 |
-| 本地用户、限速、常规监听和证书 | 重载后生效。撤销或更换凭据会断开对应用户的连接 |
+| 本地用户、用户限速和连接数限制、常规监听、证书和密钥 | 重载后生效。删除用户或更换凭据会断开对应用户的连接 |
 | `route.rules`、`route.rule-sets`、`route.final`、`route.concurrent-dial`、`outbounds` | 重载后的新连接和相关查询 |
 | `route.block-bittorrent` | 新 TCP 连接和后续 UDP 包 |
-| 其他日志设置、`route.dial-timeout`、`state`、`panels`、`dns`、`limits`、`timeouts` | 重启 |
-| 同端口更换外部插件、XHTTP 或 mKCP 监听参数、部分 QUIC 参数 | 需要重启时日志会提示 `restart_required` 或报告应用失败 |
+| 其他日志设置、[`route.strategy`](route/index.md#strategy)、`route.dial-timeout`、`state`、`panels`、`dns`、`limits`、`timeouts` | 重启 |
+| 同端口更换 Shadowsocks 插件、修改 XHTTP 或 mKCP 监听参数（含 XHTTP 证书和私钥）、切换 UDP 协议或修改部分 QUIC 参数 | 重启 |
+
+[规则集](route/rule-set.md)内容独立更新。Mio 每 2 秒检查引用的本地文件，远程规则集按 `update-interval` 刷新，默认每 24 小时一次。
 
 一次重载应用整份配置。若同时修改了需要重启的字段，其他改动也会暂缓。先以运行账户执行 `mio check`，再按[部署手册](../linux.md#更新与回退)重启。
 

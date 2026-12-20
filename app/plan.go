@@ -287,6 +287,9 @@ func (s *Server) Reload(c config.Config) error {
 	if a.Log != c.Log {
 		return logging.NewError("restart_required", "changing log settings other than log.level requires a restart")
 	}
+	if a.Route.Strategy != c.Route.Strategy {
+		return logging.NewError("restart_required", "changing route.strategy requires a restart")
+	}
 	if a.Limits != c.Limits || a.Timeouts != c.Timeouts || a.State != c.State || a.Route.DialTimeout != c.Route.DialTimeout || !reflect.DeepEqual(a.DNS, c.DNS) || !reflect.DeepEqual(a.Panels, c.Panels) {
 		return logging.NewError("restart_required", "changing limits, timeouts, route.dial-timeout, panels, DNS or state requires a restart")
 	}

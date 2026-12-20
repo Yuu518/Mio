@@ -2,18 +2,58 @@ package app
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"testing"
 	"time"
 
+	"mio/adapter/dnswire/testdns"
 	"mio/config"
 	"mio/panel/xboard"
 	"mio/protocol"
 	"mio/protocol/builtin"
 	"mio/protocol/testclient"
 )
+
+func TestOutboundStrategy(t *testing.T) {
+	cfg, tc := fixture(t, "vless")
+	in := &cfg.Inbounds[0]
+	in.Protocol = "hysteria2"
+	in.Users[0].Password = in.Users[0].UUID
+	in.Users[0].UUID = ""
+	cfg.Route.Strategy = config.OnlyIPv4
+	cfg.DNS.Servers = []string{testdns.Serve(t, func(name string, typ uint16) testdns.Reply {
+		if typ != testdns.A {
+			t.Errorf("unexpected query %s type %d", name, typ)
+			return testdns.Reply{}
+		}
+		return testdns.Reply{Address: "127.0.0.1", TTL: 30}
+	})}
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	client, err := testclient.Connect(s.ports[loopback].pc.LocalAddr(), tc, testUUID, "")
+	check(t, err)
+	defer client.Close()
+	timeout := time.AfterFunc(4*time.Second, func() { client.Close() })
+	defer timeout.Stop()
+	c, err := client.TCP(fmt.Sprintf("tcp.example:%d", echo(t).Port()))
+	check(t, err)
+	defer c.Close()
+	exchange(t, c, []byte("tcp"))
+	dst := udpEcho(t)
+	u, err := client.UDP()
+	check(t, err)
+	defer u.Close()
+	check(t, u.Send([]byte("udp"), fmt.Sprintf("udp.example:%d", dst.Port())))
+	data, src, err := u.Receive()
+	check(t, err)
+	if string(data) != "udp" || src != dst.String() {
+		t.Fatal(data, src)
+	}
+}
 
 func TestProxyOutbounds(t *testing.T) {
 	for _, kind := range []string{"http", "socks", "shadowsocks", "vmess", "vless", "trojan"} {

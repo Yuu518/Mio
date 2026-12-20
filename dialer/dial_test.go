@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mio/config"
@@ -99,6 +100,160 @@ func TestRaceBothFamiliesAndLateSuccess(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+func TestOnlyFamily(t *testing.T) {
+	v4 := netip.MustParseAddr("::ffff:192.0.2.1")
+	v6 := netip.MustParseAddr("2001:db8::1")
+	for _, tc := range []struct {
+		strategy         config.DialStrategy
+		allowed, blocked netip.Addr
+	}{
+		{config.OnlyIPv4, v4, v6},
+		{config.OnlyIPv6, v6, v4},
+	} {
+		t.Run(string(tc.strategy), func(t *testing.T) {
+			d := Dialer{Timeout: time.Second, Strategy: tc.strategy, Concurrent: true}
+			d.Resolver = answers(func(_ context.Context, v6 bool) []netip.Addr {
+				if v6 != tc.allowed.Unmap().Is6() {
+					t.Error("queried wrong family")
+				}
+				return []netip.Addr{tc.blocked, tc.allowed}
+			})
+			d.Connect = func(_ context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+				if dst.Addr() != tc.allowed.Unmap() {
+					t.Error("dialed wrong address", dst)
+				}
+				return nil, syscall.ECONNREFUSED
+			}
+			for _, network := range []string{"tcp", "udp"} {
+				q := route.Query{Network: network, Port: 443, Domain: "dual.example"}
+				_, out, err := d.DialResult(t.Context(), policy(t), q)
+				if !errors.Is(err, syscall.ECONNREFUSED) || out.Attempts != 1 {
+					t.Fatal(network, out, err)
+				}
+				q.Domain, q.IP = "", tc.blocked
+				_, out, err = d.DialResult(t.Context(), policy(t), q)
+				if !errors.Is(err, ErrRejected) || out.Attempts != 0 || out.Stage != "route" {
+					t.Fatal(network, out, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPreferredFamily(t *testing.T) {
+	for _, strategy := range []config.DialStrategy{config.PreferIPv4, config.PreferIPv6} {
+		for _, concurrent := range []bool{false, true} {
+			for _, fail := range []bool{false, true} {
+				synctest.Test(t, func(t *testing.T) {
+					prefer6 := strategy == config.PreferIPv6
+					d := Dialer{Timeout: time.Second, Strategy: strategy, Concurrent: concurrent}
+					d.Resolver = answers(func(_ context.Context, v6 bool) []netip.Addr {
+						if v6 == prefer6 {
+							time.Sleep(10 * time.Millisecond)
+						}
+						if v6 {
+							return []netip.Addr{netip.MustParseAddr("2001:db8::1")}
+						}
+						return []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+					})
+					var failed atomic.Bool
+					d.Connect = func(_ context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+						if dst.Addr().Is6() == prefer6 {
+							time.Sleep(10 * time.Millisecond)
+							if fail {
+								failed.Store(true)
+								return nil, syscall.ECONNREFUSED
+							}
+						} else if !failed.Load() {
+							t.Errorf("%s concurrent=%t: premature fallback to %s", strategy, concurrent, dst)
+						}
+						a, b := net.Pipe()
+						b.Close()
+						return a, nil
+					}
+					conn, out, err := d.DialResult(t.Context(), policy(t), route.Query{Domain: "dual.example", Port: 443, Network: "tcp"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					conn.Close()
+					if fail && out.Attempts != 2 || !fail && out.Attempts != 1 {
+						t.Fatal(strategy, concurrent, fail, out)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestPreferredFamilyTimeout(t *testing.T) {
+	for _, slowDNS := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			d := Dialer{Timeout: time.Second, Strategy: config.PreferIPv6}
+			d.Resolver = answers(func(ctx context.Context, v6 bool) []netip.Addr {
+				if !v6 {
+					return []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+				}
+				if slowDNS {
+					<-ctx.Done()
+					return nil
+				}
+				return []netip.Addr{netip.MustParseAddr("2001:db8::1")}
+			})
+			d.Connect = func(ctx context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+				if dst.Addr().Is6() {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				a, b := net.Pipe()
+				b.Close()
+				return a, nil
+			}
+			start := time.Now()
+			conn, err := d.Dial(t.Context(), policy(t), route.Query{Domain: "slow.example", Port: 443, Network: "tcp"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			if elapsed := time.Since(start); elapsed != d.Timeout/2 {
+				t.Fatal("fallback after", elapsed)
+			}
+		})
+	}
+}
+
+func TestPreferredFamilyLateSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := Dialer{Timeout: time.Second, Strategy: config.PreferIPv4, Concurrent: true}
+		d.Resolver = answers(func(_ context.Context, v6 bool) []netip.Addr {
+			if v6 {
+				return []netip.Addr{netip.MustParseAddr("2001:db8::1")}
+			}
+			return []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+		})
+		late, peer := net.Pipe()
+		defer peer.Close()
+		d.Connect = func(_ context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+			if dst.Addr().Is4() {
+				time.Sleep(2 * time.Second)
+				return late, nil
+			}
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		}
+		conn, err := d.Dial(t.Context(), policy(t), route.Query{Domain: "dual.example", Port: 443})
+		if err != nil {
+			t.Error(err)
+		} else {
+			conn.Close()
+		}
+		peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if _, err = peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatal("late connection not closed", err)
+		}
+	})
 }
 
 func TestSocketBudgetDuringFanout(t *testing.T) {

@@ -191,7 +191,7 @@ func (f *flow) connect(query route.Query, log connectionLog) (net.Conn, dialer.O
 	}
 	s := f.a.server
 	p := s.current.Load()
-	d := dialer.Dialer{Resolver: s.resolver, Timeout: s.cfg.Route.DialTimeout, Concurrent: p.concurrent}
+	d := dialer.Dialer{Resolver: s.resolver, Timeout: s.cfg.Route.DialTimeout, Strategy: s.cfg.Route.Strategy, Concurrent: p.concurrent}
 	if f.query.Network == "udp" {
 		d.Connect = dialer.ConnectUDP
 		d.Sockets = &s.sockets

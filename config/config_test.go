@@ -63,7 +63,7 @@ route:
 func TestStrictDefaults(t *testing.T) {
 	const sample = "inbounds: [{name: a, listen: '127.0.0.1', port: 1, type: snell, version: 6, auth: single-psk, users: [{name: alice, psk-file: test}]}]\n"
 	c, err := Decode([]byte(sample), ".")
-	if err != nil || !c.Route.Concurrent || c.Route.BlockBitTorrent || c.Route.Final != "direct" || c.Route.DialTimeout != 5*time.Second || c.State.StoreDNS.Enabled || c.DNS.Cache.Optimistic.Enabled || c.DNS.Cache.Prefetch.Enabled {
+	if err != nil || c.Route.Strategy != "" || !c.Route.Concurrent || c.Route.BlockBitTorrent || c.Route.Final != "direct" || c.Route.DialTimeout != 5*time.Second || c.State.StoreDNS.Enabled || c.DNS.Cache.Optimistic.Enabled || c.DNS.Cache.Prefetch.Enabled {
 		t.Fatal(c, err)
 	}
 	c, err = Decode([]byte(sample+"route: {concurrent-dial: false, block-bittorrent: true}"), ".")
@@ -73,6 +73,21 @@ func TestStrictDefaults(t *testing.T) {
 	for _, suffix := range []string{"reload: true", "dns: {cache: {prefetch: {enabled: true}}}", "dns: {cache: {optimistic: {max-stale: 0s}}}", "dns: {cache: {prefetch: {remaining-ttl-ratio: .nan}}}", "egress: {concurrent_dial: true}", "limits: {max-connections: -1}", "version: 1", "---\nversion: 2", "timeouts: {connect: 0s}", "panels: [{}]"} {
 		if _, err := Decode([]byte(sample+suffix), "."); err == nil {
 			t.Errorf("accepted %s", suffix)
+		}
+	}
+}
+
+func TestRouteStrategy(t *testing.T) {
+	const sample = "inbounds: [{name: local, type: mixed, listen: '127.0.0.1', port: 1080}]\n"
+	for _, value := range []string{"prefer-ipv4", "prefer-ipv6", "only-ipv4", "only-ipv6"} {
+		c, err := Decode([]byte(sample+"route: {strategy: "+value+"}"), ".")
+		if err != nil || string(c.Route.Strategy) != value {
+			t.Error(value, c.Route.Strategy, err)
+		}
+	}
+	for _, value := range []string{"auto", "ipv4", "prefer-ipv5", "''", "null"} {
+		if _, err := Decode([]byte(sample+"route: {strategy: "+value+"}"), "."); err == nil || !strings.Contains(err.Error(), "route.strategy") {
+			t.Errorf("strategy %s: %v", value, err)
 		}
 	}
 }

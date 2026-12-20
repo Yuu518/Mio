@@ -4,6 +4,8 @@
 
 普通直连可直接使用 `action: direct`。需要指定源 IP 时，创建具名直连出站，再在[路由规则](route/rule.md#outbound)或 [`final`](route/index.md#final) 中引用。
 
+要优先或仅使用 IPv4、IPv6，请设置 [`route.strategy`](route/index.md#strategy)。该策略对所有出站生效。绑定源地址时，确保它与目标地址族兼容。
+
 ## 结构
 
 将示例中的 `192.0.2.10` 替换为本机可用的源地址。只有访问 `via-source.example` 及其子域时才使用该地址。
