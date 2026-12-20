@@ -2,6 +2,7 @@ package anytls
 
 import (
 	"errors"
+	"math"
 
 	"github.com/anytls/sing-anytls"
 	"github.com/anytls/sing-anytls/padding"
@@ -39,5 +40,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 	if err != nil {
 		return nil, err
 	}
-	return singbridge.Wrap(svc), nil
+	server := singbridge.Wrap(svc)
+	server.TCPFrameSize = math.MaxUint16
+	return server, nil
 }

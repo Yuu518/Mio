@@ -60,7 +60,7 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 		d.service = service
 		return &protocol.Server{TCP: func(ctx context.Context, c net.Conn) error {
 			return service.NewConnection(ctx, c, M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())})
-		}, Packet: d.packet}, nil
+		}, TCPFrameSize: shadowaead.MaxPacketSize, Packet: d.packet}, nil
 	}
 	if cred.ServerKey == "" && (len(in.Users) != 1 || len(ids) != 1) {
 		return nil, errors.New("SS2022 requires a server key unless there is exactly one local user")
@@ -77,7 +77,7 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 		id := ids[0]
 		return &protocol.Server{TCP: func(ctx context.Context, c net.Conn) error {
 			return service.NewConnection(auth.ContextWithUser(ctx, id), &handshakeConn{Conn: c}, M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())})
-		}, Packet: udp.packet, Retire: udp.retire}, nil
+		}, TCPFrameSize: ss.MaxPacketSize, Packet: udp.packet, Retire: udp.retire}, nil
 	}
 	service, err := ss.NewMultiServiceWithPassword[int64](in.Method, cred.ServerKey, 120, handler, nil)
 	if err != nil {
@@ -88,5 +88,5 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 	}
 	return &protocol.Server{TCP: func(ctx context.Context, c net.Conn) error {
 		return service.NewConnection0(ctx, c, M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())}, c, func() {})
-	}, Packet: udp.packet, Retire: udp.retire}, nil
+	}, TCPFrameSize: ss.MaxPacketSize, Packet: udp.packet, Retire: udp.retire}, nil
 }

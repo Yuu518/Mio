@@ -6,16 +6,18 @@ import (
 )
 
 const (
-	Small = 8 << 10
-	Large = 64 << 10
-	Bulk  = 128 << 10
+	Small  = 8 << 10
+	medium = 32 << 10
+	Large  = 64 << 10
+	Bulk   = 128 << 10
 )
 
 type Buffers struct {
-	small, large, bulk chan []byte
-	spare              atomic.Int64
-	packets            [16]PacketPool
-	next               atomic.Uint32
+	small, medium, large, bulk chan []byte
+	spare                      atomic.Int64
+	promotionReserve           int64
+	packets                    [16]PacketPool
+	next                       atomic.Uint32
 }
 
 func NewBuffers(streams int, budget, idle int64) (*Buffers, error) {
@@ -24,15 +26,17 @@ func NewBuffers(streams int, budget, idle int64) (*Buffers, error) {
 		return nil, errors.New("relay buffer budget must cover 16 KiB per stream and the idle pool")
 	}
 	b := &Buffers{
-		small: make(chan []byte, min(int64(streams)*2, idle/8*3/Small)),
-		large: make(chan []byte, min(int64(streams)*2, idle/4/Large)),
-		bulk:  make(chan []byte, min(int64(streams)*2, idle/4/Bulk)),
+		small:            make(chan []byte, min(int64(streams)*2, idle/4/Small)),
+		medium:           make(chan []byte, min(int64(streams), idle/8/medium)),
+		large:            make(chan []byte, min(int64(streams)*2, idle/4/Large)),
+		bulk:             make(chan []byte, min(int64(streams)*2, idle/4/Bulk)),
+		promotionReserve: (budget - reserve) / 2,
 	}
 	packetBudget := min(idle/8, int64(streams)*8*largePacket)
 	for i := range b.packets {
 		b.packets[i].init(packetBudget / int64(len(b.packets)))
 	}
-	b.spare.Store((budget - reserve) / Large)
+	b.spare.Store(budget - reserve)
 	return b, nil
 }
 
@@ -52,31 +56,49 @@ func put(pool chan []byte, b []byte) {
 	}
 }
 
-func (b *Buffers) promote(buf []byte) []byte {
-	if len(buf) == Bulk {
-		return buf
+func (b *Buffers) claim(size int, reserve int64) bool {
+	if b.spare.Add(-int64(size)) >= reserve {
+		return true
 	}
-	if b.spare.Add(-1) < 0 {
-		b.spare.Add(1)
-		return buf
-	}
-	if len(buf) == Large {
-		put(b.large, buf)
-		return take(b.bulk, Bulk)
-	}
-	put(b.small, buf)
-	return take(b.large, Large)
+	b.spare.Add(int64(size))
+	return false
 }
 
-func (b *Buffers) release(buf []byte) {
+func (b *Buffers) start(frameSize int) []byte {
+	if frameSize > Small && b.claim(medium-Small, b.promotionReserve) {
+		return take(b.medium, medium)
+	}
+	return take(b.small, Small)
+}
+
+func (b *Buffers) promote(buf []byte) []byte {
+	size, pool := Large, b.large
+	if len(buf) == Large {
+		size, pool = Bulk, b.bulk
+	}
+	if len(buf) >= size || !b.claim(size-len(buf), 0) {
+		return buf
+	}
+	b.recycle(buf)
+	return take(pool, size)
+}
+
+func (b *Buffers) recycle(buf []byte) {
 	switch len(buf) {
 	case Bulk:
 		put(b.bulk, buf)
-		b.spare.Add(2)
 	case Large:
 		put(b.large, buf)
-		b.spare.Add(1)
+	case medium:
+		put(b.medium, buf)
 	case Small:
 		put(b.small, buf)
+	}
+}
+
+func (b *Buffers) release(buf []byte) {
+	b.recycle(buf)
+	if len(buf) > Small {
+		b.spare.Add(int64(len(buf) - Small))
 	}
 }

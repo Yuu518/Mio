@@ -85,6 +85,32 @@ func TestBufferBudget(t *testing.T) {
 	}
 }
 
+func TestDownloadBufferBudget(t *testing.T) {
+	const extra = 96 << 10
+	b, err := NewBuffers(4, 8*Small+extra, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		up := b.start(0)
+		first, second, third := b.start(65535), b.start(65535), b.start(65535)
+		if len(up) != Small || len(first) != 32<<10 || len(second) != 32<<10 || len(third) != Small {
+			t.Fatal("unexpected initial buffers", len(up), len(first), len(second), len(third))
+		}
+		first, second = b.promote(first), b.promote(second)
+		if len(first) != Large || len(second) != 32<<10 || b.spare.Load() < 0 {
+			t.Fatal("promotion exceeded budget or lost the reserve")
+		}
+		b.release(up)
+		b.release(first)
+		b.release(second)
+		b.release(third)
+		if b.spare.Load() != extra {
+			t.Fatal("download allowance leaked")
+		}
+	}
+}
+
 func TestMeterReleasesIdleConnection(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
@@ -109,15 +135,15 @@ func TestBulkAndPacketBudgets(t *testing.T) {
 	}
 	first := b.promote(b.promote(take(b.small, Small)))
 	second := b.promote(take(b.small, Small))
-	if len(first) != Bulk || len(second) != Small || b.spare.Load() != 0 {
+	if len(first) != Bulk || len(second) != Small || b.spare.Load() != Small {
 		t.Fatal("promotion exceeded active budget")
 	}
 	b.release(first)
 	b.release(second)
-	if b.spare.Load() != 2 {
+	if b.spare.Load() != Bulk {
 		t.Fatal("bulk allowance not reclaimed")
 	}
-	pooled := cap(b.small)*Small + cap(b.large)*Large + cap(b.bulk)*Bulk
+	pooled := cap(b.small)*Small + cap(b.medium)*medium + cap(b.large)*Large + cap(b.bulk)*Bulk
 	for i := range b.packets {
 		p := &b.packets[i]
 		pooled += cap(p.small)*smallPacket + cap(p.large)*largePacket
@@ -168,14 +194,16 @@ func TestWrappedWriteSizeAndRateBurst(t *testing.T) {
 	}
 	const size = 4 << 20
 	var active atomic.Int64
-	var count atomic.Uint64
 	var bw Bandwidth
-	dst := &sizedConn{}
-	if err = b.pump(t.Context(), &sizedConn{left: size}, dst, &count, &bw.up, &active, new(uint64)); err != nil {
-		t.Fatal(err)
-	}
-	if dst.largest != Large || count.Load() != size || b.spare.Load() != 2 {
-		t.Fatal(dst.largest, count.Load(), b.spare.Load())
+	for _, tc := range []struct{ frame, want int }{{0, Large}, {65535, 65535}, {16383, 65532}} {
+		var count atomic.Uint64
+		dst := &sizedConn{}
+		if err = b.pump(t.Context(), &sizedConn{left: size}, dst, &count, &bw.down, &active, tc.frame, new(uint64)); err != nil {
+			t.Fatal(err)
+		}
+		if dst.largest != tc.want || count.Load() != size || b.spare.Load() != Bulk {
+			t.Fatal(tc.frame, dst.largest, count.Load(), b.spare.Load())
+		}
 	}
 	bw.Update(1<<30, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)

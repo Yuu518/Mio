@@ -22,13 +22,14 @@ import (
 )
 
 type flow struct {
-	log     connectionLog
-	a       *session
-	ctx     context.Context
-	cancel  context.CancelFunc
-	query   route.Query
-	counter *accounting.Counter
-	release func()
+	log       connectionLog
+	a         *session
+	ctx       context.Context
+	cancel    context.CancelFunc
+	query     route.Query
+	counter   *accounting.Counter
+	release   func()
+	frameSize int
 }
 
 func (s *Server) begin(parent context.Context, addr string, source netip.Addr, id int64, token string, expected *protocol.Server, network string) (*flow, error) {
@@ -62,6 +63,7 @@ func (s *Server) begin(parent context.Context, addr string, source netip.Addr, i
 		log.id.Debug("auth.authenticated", fields...)
 	}
 	f := &flow{log: log, ctx: ctx, cancel: cancel, a: a, query: route.Query{Inbound: n.name, Protocol: n.protocol, User: a.owner.ref, Network: network, Source: source}}
+	f.frameSize = n.serve.TCPFrameSize
 	f.counter, f.release, err = s.store.AcquireWithRate(n.name, id, n.rate)
 	if err != nil {
 		f.end()
@@ -242,7 +244,7 @@ func (f *flow) relay(local net.Conn, dst protocol.Destination) error {
 		local = bittorrent.GuardReads(local)
 	}
 	var total relay.Totals
-	err = s.buffers.Transfer(f.ctx, local, remote, f.counter, f.a.owner.bandwidth, s.cfg.Timeouts.Idle, s.cfg.Timeouts.HalfClose, &total)
+	err = s.buffers.Transfer(f.ctx, local, remote, f.counter, f.a.owner.bandwidth, s.cfg.Timeouts.Idle, s.cfg.Timeouts.HalfClose, f.frameSize, &total)
 	if logging.DebugEnabled() {
 		f.log.closed("tcp", total.Upload, total.Download, logging.Reason(err))
 	}

@@ -2,6 +2,7 @@ package snell
 
 import (
 	"errors"
+	"math"
 
 	snell "github.com/sagernet/sing-snell"
 	"github.com/sagernet/sing-snell/snellv5"
@@ -63,6 +64,15 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 	default:
 		return nil, errors.New("invalid Snell authentication mode")
 	}
+	wrap := func(svc singbridge.Service) *protocol.Server {
+		server := singbridge.WrapUser(svc, in.UserID)
+		if in.Version == 5 {
+			server.TCPFrameSize = snell.MaxPayloadLen
+		} else if in.Mode == "unshaped" {
+			server.TCPFrameSize = math.MaxUint16
+		}
+		return server
+	}
 	var service multiService
 	switch in.Version {
 	case 5:
@@ -79,7 +89,7 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 			if err != nil {
 				return nil, err
 			}
-			return singbridge.WrapUser(svc, in.UserID), nil
+			return wrap(svc), nil
 		}
 		service, err = snellv5.NewMultiService[int64](opts)
 	case 6:
@@ -96,7 +106,7 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 			if err != nil {
 				return nil, err
 			}
-			return singbridge.WrapUser(svc, in.UserID), nil
+			return wrap(svc), nil
 		}
 		service, err = snellv6.NewMultiService[int64](opts)
 	default:
@@ -108,5 +118,5 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 	if err = service.UpdateUsers(ids, keys); err != nil {
 		return nil, err
 	}
-	return singbridge.Wrap(service), nil
+	return wrap(service), nil
 }
