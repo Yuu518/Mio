@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +124,78 @@ func testProxyInboundAuthentication(t *testing.T, kind string) {
 	}
 	if kind != "http" {
 		request("socks5-auth-required", "socks5", nil, plain, 0)
+	}
+}
+
+func TestMixedUserNames(t *testing.T) {
+	dir := testutil.Dir(t)
+	path := filepath.Join(dir, "username")
+	write := func(name string) {
+		check(t, os.WriteFile(path, []byte(name+"\n"), 0600))
+	}
+	write("alice")
+	cfg, err := config.Decode([]byte(`inbounds:
+  - name: local
+    type: mixed
+    listen: 127.0.0.1
+    port: 0
+    users:
+      - username-file: username
+        password: test
+      - username: bob
+        password: other
+route:
+  rules:
+    - user: [alice, carol]
+      action: direct
+  final: reject
+`), dir)
+	check(t, err)
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	dst := echo(t)
+	connect := func(name, password string) net.Conn {
+		t.Helper()
+		conn, err := net.DialTimeout("tcp", s.listeners[loopback].Addr().String(), time.Second)
+		check(t, err)
+		t.Cleanup(func() { conn.Close() })
+		check(t, conn.SetDeadline(time.Now().Add(3*time.Second)))
+		check(t, testclient.Socks(conn, dst, name, password))
+		return conn
+	}
+	alice := connect("alice", "test")
+	exchange(t, alice, []byte("one"))
+	write("bob")
+	if s.Reload(cfg) == nil {
+		t.Fatal("accepted duplicate mixed username from file")
+	}
+	exchange(t, alice, []byte("two"))
+	write("carol")
+	check(t, s.Reload(cfg))
+	if _, err := alice.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Fatal("renamed mixed user was not revoked")
+	}
+	carol := connect("carol", "test")
+	exchange(t, carol, []byte("three"))
+	carol.Close()
+	eventually(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.streams == 0
+	})
+	if cfg.Inbounds[0].Users[0].Username != path {
+		t.Fatal("reload lost the username file")
+	}
+	check(t, s.store.Checkpoint())
+	for name, want := range map[string]uint64{"alice": 6, "carol": 5, "bob": 0} {
+		var u config.User
+		check(t, u.SetLocalName(name))
+		up, down, err := s.store.Usage("local", u.ID)
+		check(t, err)
+		if up != want || down != want {
+			t.Fatal(name, up, down)
+		}
 	}
 }
 

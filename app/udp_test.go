@@ -88,7 +88,7 @@ func TestPacketRelay(t *testing.T) {
 				return s.udpCount == 0 && s.sockets.Load() == 0 && len(s.perIP) == 0
 			})
 			check(t, s.store.Checkpoint())
-			up, down, err := s.store.Usage("test", 7)
+			up, down, err := s.store.Usage("test", cfg.Inbounds[0].Users[0].ID)
 			check(t, err)
 			if up != 9 || down != 9 {
 				t.Fatal(up, down)
@@ -203,7 +203,7 @@ func TestUDPQueueReclaimed(t *testing.T) {
 	s, err := Start(cfg, builtin.Lookup)
 	check(t, err)
 	defer s.Close()
-	f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("192.0.2.1"), 7, "", nil, "udp")
+	f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("192.0.2.1"), cfg.Inbounds[0].Users[0].ID, "", nil, "udp")
 	check(t, err)
 	a := newAssociation(f)
 	defer a.Close()
@@ -261,7 +261,7 @@ func TestRepeatedSessionDrain(t *testing.T) {
 	store, err := accounting.Open(cfg.State.Path, time.Hour, nil)
 	check(t, err)
 	defer store.Close()
-	up, down, err := store.Usage("test", 7)
+	up, down, err := store.Usage("test", cfg.Inbounds[0].Users[0].ID)
 	check(t, err)
 	if up != rounds*8 || down != rounds*8 {
 		t.Fatal("unexpected totals", up, down)
@@ -275,15 +275,15 @@ func TestSnellCredentials(t *testing.T) {
 				dir := testutil.Dir(t)
 				check(t, os.WriteFile(filepath.Join(dir, "psk"), []byte(testPSK), 0600))
 				userKey := ""
-				opts := "auth: single-psk\n    users: [{id: 7, psk-file: psk}]"
+				opts := "auth: single-psk\n    users: [{name: alice, psk-file: psk}]"
 				if mode == "psk" {
-					opts = "auth: per-user-psk\n    users: [{id: 7, psk-file: psk}, {id: 8, psk-file: alternate}]"
+					opts = "auth: per-user-psk\n    users: [{name: alice, psk-file: psk}, {name: bob, psk-file: alternate}]"
 					check(t, os.WriteFile(filepath.Join(dir, "alternate"), []byte("another-psk-1234"), 0600))
 				}
 				if mode == "userkey" {
 					userKey = "second-secret"
 					check(t, os.WriteFile(filepath.Join(dir, "user"), []byte(userKey), 0600))
-					opts = "shared-psk-file: psk\n    auth: userkey\n    users: [{id: 7, userkey-file: user}, {id: 8, userkey-file: alternate}]"
+					opts = "shared-psk-file: psk\n    auth: userkey\n    users: [{name: alice, userkey-file: user}, {name: bob, userkey-file: alternate}]"
 					check(t, os.WriteFile(filepath.Join(dir, "alternate"), []byte("other-userkey"), 0600))
 				}
 				if len(kind) > 6 {
@@ -398,7 +398,7 @@ func TestHysteria(t *testing.T) {
 				t.Fatal(data, src)
 			}
 			check(t, s.store.Checkpoint())
-			up, down, err := s.store.Usage("test", 7)
+			up, down, err := s.store.Usage("test", cfg.Inbounds[0].Users[0].ID)
 			check(t, err)
 			if up != 11 || down != 11 {
 				t.Fatal(up, down)

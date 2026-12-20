@@ -54,6 +54,7 @@ func TestProxyOutbounds(t *testing.T) {
 				p.ServerName = "127.0.0.1"
 			}
 			local, _ := fixture(t, "snell6")
+			local.Inbounds[0].Users[0].ID, local.Inbounds[0].Users[0].Name = 7, ""
 			snap := &xboard.Snapshot{Inbound: local.Inbounds[0], Credentials: protocol.Credentials{Users: map[int64]protocol.Credential{7: {Key: testPSK}}}, Outbounds: []config.Outbound{{Name: "remote", Type: kind, Proxy: p}}, Rules: []config.Rule{{Outbound: "remote"}}}
 			local.Inbounds = nil
 			s, err := Start(local, builtin.Lookup)

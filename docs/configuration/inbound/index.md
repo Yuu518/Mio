@@ -51,7 +51,7 @@ inbounds:
 | 字段 | 说明 |
 | --- | --- |
 | [`listen`、`port`、`listen-unix`、`network`](../shared/listen.md) | 绑定地址、端口、套接字和允许访问的目标网络 |
-| [`id`、`users`、`limits`、`rate-limit`](../shared/user.md) | 用户凭据、连接数和速率 |
+| [`users[].name`、`users`、`limits`、`rate-limit`](../shared/user.md) | 用户凭据、连接数和速率 |
 | [`certificate`、`private-key`、`ech-key-file`、`reality`](../shared/tls.md) | TLS 或 REALITY |
 | [`transport`](../shared/transport.md) | 客户端到 Mio 的传输方式 |
 | [`multiplex`](../shared/multiplex.md) | VLESS、VMess、Trojan 的多路复用 |

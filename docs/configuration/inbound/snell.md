@@ -70,10 +70,10 @@ inbounds:
       type: http
     auth: per-user-psk
     users:
-      - id: 7
-        psk-file: secrets/snell-7
-      - id: 8
-        psk-file: secrets/snell-8
+      - name: alice
+        psk-file: secrets/snell-alice
+      - name: bob
+        psk-file: secrets/snell-bob
 ```
 
 ## 共享 PSK
@@ -89,8 +89,8 @@ inbounds:
     auth: userkey
     shared-psk-file: secrets/snell-shared
     users:
-      - id: 7
-        userkey-file: secrets/userkey-7
-      - id: 8
-        userkey-file: secrets/userkey-8
+      - name: alice
+        userkey-file: secrets/userkey-alice
+      - name: bob
+        userkey-file: secrets/userkey-bob
 ```

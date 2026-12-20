@@ -25,6 +25,7 @@ import (
 )
 
 type user struct {
+	ref       config.UserRef
 	token     string
 	udp       int
 	digest    [32]byte
@@ -141,6 +142,9 @@ func build(c config.Config, previous *plan, lookup protocol.Lookup) (*plan, erro
 		}
 		adapter, err := lookup(in.Protocol)
 		if err != nil {
+			return nil, fmt.Errorf("inbound %s: %w", in.Name, err)
+		}
+		if err := resolveMixedUsers(&in); err != nil {
 			return nil, fmt.Errorf("inbound %s: %w", in.Name, err)
 		}
 		cred, err := adapter.Read(in)

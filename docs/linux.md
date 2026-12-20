@@ -147,7 +147,7 @@ sudo systemctl show mio.service -p MainPID -p NRestarts -p Result
 
 第一条命令查看独立运行日志，第二条查看服务管理器记录的启停信息。选择 `log.output: data/mio.log` 时用 `sudo tail -F /opt/mio/data/mio.log` 查看文件日志。日志和状态库必须使用不同路径。
 
-升级前删除旧的 `log.access`。默认 `info` 会记录用户 ID 和请求目标，不希望保存时使用 `warn`。排查连接时只改 `log.level` 为 `debug`，等配置重载后复现，查到连接 ID 后按 ID 筛选。下例使用文本日志和示例 ID `123456`。
+升级前删除旧的 `log.access`。默认 `info` 会记录本地用户名称或面板用户 ID，以及请求目标，不希望保存时使用 `warn`。排查连接时只改 `log.level` 为 `debug`，等配置重载后复现，查到连接 ID 后按 ID 筛选。下例使用文本日志和示例 ID `123456`。
 
 ```bash
 sudo journalctl --namespace=mio -u mio.service --since "10 minutes ago" --no-pager | grep -F '[123456]'

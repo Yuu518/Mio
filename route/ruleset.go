@@ -96,17 +96,17 @@ func (s *index) match(q Query) result {
 }
 
 type condition struct {
-	Domain   []string       `yaml:"domain"`
-	Suffix   []string       `yaml:"domain-suffix"`
-	Keyword  []string       `yaml:"domain-keyword"`
-	Regex    []string       `yaml:"domain-regex"`
-	IP       []netip.Prefix `yaml:"ip-cidr"`
-	Source   []netip.Prefix `yaml:"source-ip-cidr"`
-	Port     []uint16       `yaml:"port"`
-	Inbound  string         `yaml:"inbound"`
-	Protocol string         `yaml:"protocol"`
-	User     []int64        `yaml:"user"`
-	Network  string         `yaml:"network"`
+	Domain   []string         `yaml:"domain"`
+	Suffix   []string         `yaml:"domain-suffix"`
+	Keyword  []string         `yaml:"domain-keyword"`
+	Regex    []string         `yaml:"domain-regex"`
+	IP       []netip.Prefix   `yaml:"ip-cidr"`
+	Source   []netip.Prefix   `yaml:"source-ip-cidr"`
+	Port     []uint16         `yaml:"port"`
+	Inbound  string           `yaml:"inbound"`
+	Protocol string           `yaml:"protocol"`
+	User     []config.UserRef `yaml:"user"`
+	Network  string           `yaml:"network"`
 }
 
 func parseYAML(data []byte) (*index, error) {

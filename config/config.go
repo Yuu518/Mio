@@ -212,7 +212,7 @@ type Rule struct {
 	Port     []uint16       `yaml:"port"`
 	Inbound  string         `yaml:"inbound"`
 	Protocol string         `yaml:"protocol"`
-	User     []int64        `yaml:"user"`
+	User     []UserRef      `yaml:"user"`
 	Network  string         `yaml:"network"`
 	Action   string         `yaml:"action"`
 	Outbound string         `yaml:"outbound"`
@@ -298,6 +298,7 @@ type Inbound struct {
 }
 
 type User struct {
+	Name           string      `yaml:"-" json:"-"`
 	Inline         userSecrets `yaml:",inline" json:"-"`
 	UserKey        string      `yaml:"userkey-file"`
 	Username       string      `yaml:"username-file"`
@@ -589,22 +590,14 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Config, err
 		if len(in.Users) == 0 || len(in.Users) > c.Limits.Users {
 			return c, fmt.Errorf("inbounds[%d].users: invalid user count", i)
 		}
-		ids := map[int64]bool{}
 		for j := range in.Users {
 			u := &in.Users[j]
-			if u.ID <= 0 || ids[u.ID] {
-				if options.Users == nil {
-					return c, fmt.Errorf("inbounds[%d].id: expected a positive user ID", i)
-				}
-				return c, fmt.Errorf("inbounds[%d].users[%d].id: invalid or duplicate user %d", i, j, u.ID)
-			}
 			if err := u.validate(in.Protocol, in.Authentication); err != nil {
 				if options.Users == nil {
 					return c, fmt.Errorf("inbounds[%d].%w", i, err)
 				}
 				return c, fmt.Errorf("inbounds[%d].users[%d].%w", i, j, err)
 			}
-			ids[u.ID] = true
 			resolve(&u.UUID)
 			resolve(&u.Key)
 			resolve(&u.PSK)

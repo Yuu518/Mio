@@ -37,7 +37,7 @@ timeouts: {}
 | `limits` | [资源限制](limits.md) | 使用默认并发和缓冲上限 |
 | `timeouts` | [超时](timeouts.md) | 使用默认握手、空闲和关停时间 |
 
-> **上线前检查访问范围。** 默认直连包括服务器可达的回环、私网和 Tailscale 服务。只开放指定目标时，先写[允许规则](route/rule.md#只允许访问一项服务)，再设 `route.final: reject`。默认日志会记录用户 ID 和目标地址。
+> **上线前检查访问范围。** 默认直连包括服务器可达的回环、私网和 Tailscale 服务。只开放指定目标时，先写[允许规则](route/rule.md#只允许访问一项服务)，再设 `route.final: reject`。默认日志会记录本地用户名称或面板用户 ID，以及目标地址。
 
 ### 值的格式
 
@@ -89,13 +89,14 @@ mio run -D /opt/mio
 
 ## 迁移配置
 
-未知字段会导致检查失败。旧文件可按下表逐项迁移，保留原节点名、用户 ID 和状态库路径。
+未知字段会导致检查失败。旧文件可按下表逐项迁移，保留原节点名和状态库路径。旧的本地数字 ID 不会自动映射到新名称，`default` 仍使用内部编号 1。
 
 | 旧写法 | 当前写法 |
 | --- | --- |
 | 顶层 `version` | 删除。面板 API 版本写在 `panels[].api.version`，Snell 和 TUIC 版本写在相应入站下 |
 | `log.access` | 删除，使用 [`log.level`](log.md#level) |
 | 本地 `listeners`、`protocol` 和 `settings` | 改用 `inbounds`、`type`，协议参数直接放在入站内。XBoard 指定节点仍用 `protocol` |
+| 本地入站的 `id`、`users[].id` | 单用户简写删除 `id`，用户列表改填 [`name`](shared/user.md#name)。Mixed 只使用用户名。同步将本地路由的 [`user`](route/rule.md#user) 改为名称。XBoard 保留数字 ID |
 | 本地监听地址包含端口 | 拆成 [`listen` 和 `port`](shared/listen.md)。DNS 监听仍写成 `IP:端口` |
 | `target-networks` 或单独的 UDP 开关 | 用 [`network`](shared/listen.md#network) 限制目标网络 |
 | Shadowsocks 的 `method` | [`cipher`](inbound/shadowsocks.md#cipher) |

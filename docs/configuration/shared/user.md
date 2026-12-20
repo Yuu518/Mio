@@ -4,7 +4,7 @@
 
 ## 结构
 
-本地 `http`、`socks` 和 `mixed` 入站省略全部凭据和 `users` 时允许匿名访问。匿名连接共用一个用户，默认 ID 为 `1`，可以通过 `id`、`limits` 和 `rate-limit` 调整。建议匿名模式只监听回环地址。
+本地 `http`、`socks` 和 `mixed` 入站省略全部凭据和 `users` 时允许匿名访问。匿名连接共用 `default` 用户，可设置 `limits` 和 `rate-limit`。建议匿名模式只监听回环地址。
 
 单用户直接在入站内填写凭据。需要用户名和密码时必须成对提供，不能留空。下例将上传限制为 10 Mbps，下载限制为 50 Mbps。
 
@@ -30,8 +30,7 @@ inbounds:
     listen: 127.0.0.1
     port: 7890
     users:
-      - id: 7
-        username: alice
+      - username: alice
         password-file: secrets/alice
         limits:
           max-connections: 32
@@ -39,16 +38,25 @@ inbounds:
         rate-limit:
           upload: 10Mbps
           download: 50Mbps
-      - id: 8
-        username: bob
+      - username: bob
         password-file: secrets/bob
 ```
 
 ## 字段
 
-### id
+### name
 
-正整数，用于路由和流量计量。单用户省略时取 `1`。使用列表时每一项都必须有独立的 ID。用户改名或换密码时保留原 ID，便于连续核账。
+本地用户名称用于[路由](../route/rule.md#user)、日志和流量计量。入站本身的 `name` 仍是入站名称。
+
+| 本地配置 | 用户名称 |
+| --- | --- |
+| Mixed 开启认证 | 直接使用 `username` 或 `username-file` 的内容，用户项不接受 `name` |
+| 其他协议使用 `users` | 每项必填 `name`，例如 [Snell](../inbound/snell.md#独立-psk) 的 `name` 和 `psk` |
+| 其他单用户简写或匿名访问 | `default` |
+
+名称区分大小写，同一入站内不能重复。使用非空白字符串，最多 255 字节，不能包含控制字符。纯数字名称需要加引号。不同入站可复用名称，流量独立计量。
+
+Mio 根据名称生成稳定的内部编号。调整用户顺序或只修改密码不会改变计量归属。改名后按新名称计量，需同步更新路由。XBoard 仍使用面板分配的数字 ID。
 
 ### users
 

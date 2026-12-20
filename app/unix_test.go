@@ -58,6 +58,11 @@ func TestUnixPanel(t *testing.T) {
         listen-unix: 8.sock
         use-panel-port: true
         tls: {cert-file: cert, key-file: key}
+route:
+  rules:
+    - {user: ["7"], action: reject}
+    - {user: [7], action: direct}
+  final: reject
 `, panel.URL)), dir)
 	check(t, err)
 	cfg.Log.Level = "debug"
@@ -135,7 +140,7 @@ func TestUnixLocal(t *testing.T) {
     type: vmess
     %s
     listen-unix: %q
-    users: [{id: 7, uuid-file: user}]
+    users: [{name: alice, uuid-file: user}]
 `, listen, socket)), dir)
 		check(t, err)
 		return c

@@ -13,6 +13,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+type Node = yaml.Node
+
 func DecodeConfig(raw []byte, out any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var doc yaml.Node
@@ -107,7 +109,7 @@ func (c *checker) check(n *yaml.Node, t reflect.Type, path string) error {
 		}
 	case n.Kind != yaml.ScalarNode || n.ShortTag() == "!!null":
 		return invalid(t.String())
-	case reflect.PointerTo(t).Implements(reflect.TypeFor[encoding.TextUnmarshaler]()):
+	case reflect.PointerTo(t).Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) || reflect.PointerTo(t).Implements(reflect.TypeFor[yaml.Unmarshaler]()):
 		if err := n.Decode(reflect.New(t).Interface()); err != nil {
 			return fmt.Errorf("%s (line %d): %w", path, n.Line, err)
 		}

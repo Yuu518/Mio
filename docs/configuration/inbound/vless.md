@@ -54,8 +54,8 @@ inbounds:
       host: node.example.org
       path: /proxy
     users:
-      - id: 1001
+      - name: alice
         uuid-file: secrets/vless-1001
-      - id: 1002
+      - name: bob
         uuid-file: secrets/vless-1002
 ```
