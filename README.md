@@ -198,8 +198,6 @@ V2 自动识别认证方式、配置格式和流量回执，无需增加配置�
 
 ## 验证与待办
 
-[双机压测工具](tools/bench/README.md) 可从 Windows 控制端对两台隔离的 Linux amd64 测试机进行压测。支持本地回环演练、OpenSSH 和 GCP IAP。逐秒采样和分阶段结果自动保存到控制端。生产二进制不包含压测入口。
-
 ```sh
 go vet ./...
 go test -mod=readonly -race -count=5 -shuffle=on ./...
@@ -230,4 +228,3 @@ go test -run '^$' -bench '^Benchmark(Acquire|Checkpoint|FlowChurn|UDPReply|Snell
 | `accounting` | 单库检查点与待上报批次 |
 | `panel/xboard` | 面板接口、配置转换与回执 |
 | `userindex` | 用户索引、分区写时复制与版本差异比较 |
-| `tools/bench` | 双机压测控制端、测试进程、离线报告与打包脚本 |
