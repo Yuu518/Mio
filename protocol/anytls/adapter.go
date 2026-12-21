@@ -41,7 +41,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 		return nil, err
 	}
 	server := singbridge.Wrap(svc)
-	server.Connected = singbridge.Connected
+	server.Connected = singbridge.LargeBufferConnected
 	server.TCPFrameSize = math.MaxUint16
 	return server, nil
 }

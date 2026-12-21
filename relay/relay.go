@@ -95,6 +95,73 @@ func (d direction) write(ctx context.Context, write func([]byte) (int, error), d
 	return err
 }
 
+func (d direction) writeBuffers(ctx context.Context, dst io.Writer, vec *net.Buffers, slices [][]byte, total int) error {
+	if err := d.received(ctx, total); err != nil {
+		return err
+	}
+	*vec = slices
+	n, err := vec.WriteTo(dst)
+	*vec = nil
+	d.sent(int(n))
+	if err == nil && int(n) != total {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+func readTCPConn(c net.Conn) *net.TCPConn {
+	if tcp, ok := c.(*net.TCPConn); ok {
+		return tcp
+	}
+	if r, ok := c.(protocol.TCPReader); ok {
+		return r.ReadTCPConn()
+	}
+	return nil
+}
+
+func writeTCPConn(c net.Conn) *net.TCPConn {
+	if tcp, ok := c.(*net.TCPConn); ok {
+		return tcp
+	}
+	if w, ok := c.(protocol.TCPWriter); ok {
+		return w.WriteTCPConn()
+	}
+	return nil
+}
+
+func vectorWriter(c net.Conn) io.Writer {
+	switch c.(type) {
+	case *net.TCPConn, *net.UnixConn:
+		return c
+	}
+	if tcp := writeTCPConn(c); tcp != nil {
+		return tcp
+	}
+	return nil
+}
+
+func prefersLargeBuffer(c net.Conn) bool {
+	policy, ok := c.(interface{ PreferLargeBuffer() bool })
+	return ok && policy.PreferLargeBuffer()
+}
+
+const maxChunkBatch = 8
+
+type chunkBatch struct {
+	chunks [maxChunkBatch]protocol.Buffer
+	slices [maxChunkBatch][]byte
+	vec    net.Buffers
+}
+
+func releaseChunks(chunks []protocol.Buffer) {
+	for i, b := range chunks {
+		if b != nil {
+			b.Release()
+			chunks[i] = nil
+		}
+	}
+}
+
 type chunkSchedule struct {
 	last int64
 	busy bool
@@ -120,21 +187,64 @@ func (buffers *Buffers) forwardChunks(ctx context.Context, src protocol.StreamRe
 	if ok {
 		yieldAt = int64(16 * runtime.GOMAXPROCS(0))
 	}
+	buffered, hasBuffered := src.(protocol.BufferedStreamReader)
+	var rawDst io.Writer
+	if hasBuffered {
+		rawDst = vectorWriter(dst)
+		_, dynamic := dst.(protocol.TCPWriter)
+		hasBuffered = rawDst != nil || dynamic
+	}
+	var batch *chunkBatch
 	write := dst.Write
 	for {
 		b, err := src.ReadChunk()
 		if b != nil {
-			var writeErr error
 			data := b.Bytes()
-			if len(data) > 0 {
-				writeErr = d.forward(ctx, write, data, filter)
+			total, count := len(data), 1
+			if hasBuffered && err == nil && total > 0 && (filter == nil || filter.allowed) && d.rates.Load() == nil {
+				if rawDst == nil {
+					rawDst = vectorWriter(dst)
+				}
+				for rawDst != nil && count < maxChunkBatch && total < Bulk {
+					var next protocol.Buffer
+					next, err = buffered.TryReadChunk()
+					if next == nil {
+						break
+					}
+					chunk := next.Bytes()
+					if len(chunk) == 0 {
+						next.Release()
+						break
+					}
+					if batch == nil {
+						batch = new(chunkBatch)
+					}
+					batch.chunks[count] = next
+					batch.slices[count] = chunk
+					total += len(chunk)
+					count++
+					if err != nil {
+						break
+					}
+				}
 			}
-			b.Release()
+			var writeErr error
+			if count > 1 {
+				batch.chunks[0], batch.slices[0] = b, data
+				writeErr = d.writeBuffers(ctx, rawDst, &batch.vec, batch.slices[:count], total)
+				releaseChunks(batch.chunks[:count])
+				clear(batch.slices[:count])
+			} else {
+				if total > 0 {
+					writeErr = d.forward(ctx, write, data, filter)
+				}
+				b.Release()
+			}
 			if writeErr != nil {
 				return writeErr
 			}
 			if ok && err == nil {
-				small := len(data) > 0 && len(data) <= 2048 && buffers.chunkReaders.Load() >= yieldAt
+				small := total > 0 && total/count <= 2048 && buffers.chunkReaders.Load() >= yieldAt
 				if policy.YieldAfterChunk(schedule.active(d.active.Load(), small)) {
 					runtime.Gosched()
 				}
@@ -186,12 +296,14 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction
 		buf = buffers.download()
 	}
 	defer func() { buffers.release(buf) }()
-	src, _ := from.(*net.TCPConn)
-	dst, plainTCP := to.(*net.TCPConn)
-	direct := spliceTCP != nil && src != nil && plainTCP && frameSize == 0
-	policy, ok := to.(interface{ PreferLargeBuffer() bool })
-	early := ok && policy.PreferLargeBuffer()
-	transferred := 0
+	src := readTCPConn(from)
+	_, dynamicSrc := from.(protocol.TCPReader)
+	dst := writeTCPConn(to)
+	_, dynamicDst := to.(protocol.TCPWriter)
+	plainTCP := dst != nil
+	spliced := spliceTCP == nil || frameSize != 0 || (src == nil && !dynamicSrc) || (!plainTCP && !dynamicDst)
+	early := prefersLargeBuffer(to) || prefersLargeBuffer(from)
+	transferred, full := 0, 0
 	data, write := prepareWrite(to, buf, frameSize)
 	for {
 		n, err := from.Read(data)
@@ -199,13 +311,22 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction
 			if e := d.forward(ctx, write, data[:n], filter); e != nil {
 				return e
 			}
-			if direct && err == nil && n >= Small && (filter == nil || filter.allowed) {
-				direct = false
-				if d.rates.Load() == nil && buffers.claim(Bulk, buffers.promotionReserve) {
-					handled, e := spliceTCP(ctx, src, dst, d)
-					buffers.spare.Add(Bulk)
-					if handled {
-						return e
+			if !plainTCP && dynamicDst {
+				dst = writeTCPConn(to)
+				plainTCP = dst != nil
+			}
+			if !spliced && err == nil && n >= Small && (filter == nil || filter.allowed) {
+				if src == nil && dynamicSrc {
+					src = readTCPConn(from)
+				}
+				if src != nil && plainTCP {
+					spliced = true
+					if d.rates.Load() == nil && buffers.claim(Bulk, buffers.promotionReserve) {
+						handled, e := spliceTCP(ctx, src, dst, d)
+						buffers.spare.Add(Bulk)
+						if handled {
+							return e
+						}
 					}
 				}
 			}
@@ -213,9 +334,14 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction
 			switch size {
 			case Small:
 				transferred += n
-				if transferred >= Large {
+				if n == len(data) {
+					full++
+				} else {
+					full = 0
+				}
+				if full >= 2 || transferred >= Large {
 					buf = buffers.promote(buf)
-					transferred = 0
+					full, transferred = 0, 0
 				}
 			case medium, Large:
 				if len(buf) == Large && (!plainTCP || d.rates.Load() != nil) {
@@ -321,7 +447,13 @@ func (buffers *Buffers) transfer(ctx context.Context, local, remote net.Conn, c 
 		if reader, ok := local.(protocol.StreamReader); ok {
 			err = buffers.forwardChunks(ctx, reader, remote, up, filter)
 		} else {
-			err = buffers.pump(ctx, local, remote, up, take(buffers.small, Small), 0, filter)
+			var uploadBuf []byte
+			if prefersLargeBuffer(local) {
+				uploadBuf = buffers.download()
+			} else {
+				uploadBuf = take(buffers.small, Small)
+			}
+			err = buffers.pump(ctx, local, remote, up, uploadBuf, 0, filter)
 		}
 		if filter != nil && filter.prefix != nil {
 			if flushErr := filter.prefix.Flush(); err == nil {

@@ -77,8 +77,14 @@ func (b *Buffers) promote(buf []byte) []byte {
 	if len(buf) == Large {
 		size, pool = Bulk, b.bulk
 	}
-	if len(buf) >= size || !b.claim(size-len(buf), 0) {
+	if len(buf) >= size {
 		return buf
+	}
+	if !b.claim(size-len(buf), 0) {
+		if len(buf) != Small || !b.claim(medium-Small, 0) {
+			return buf
+		}
+		size, pool = medium, b.medium
 	}
 	b.recycle(buf)
 	return take(pool, size)

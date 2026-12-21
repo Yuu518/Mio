@@ -152,3 +152,70 @@ func TestPacketDestinations(t *testing.T) {
 		}
 	}
 }
+
+func TestBufferedStreamReclaimsReaderAndUnwrapsTCP(t *testing.T) {
+	const key = "trojan-unwrap"
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	peer, err := net.Dial("tcp4", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	raw, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	client, err := (Adapter{}).Client(config.Proxy{Password: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handshake bytes.Buffer
+	w := &packetWire{}
+	if _, err = client.TCP(w, netip.MustParseAddrPort("127.0.0.1:8080")); err != nil {
+		t.Fatal(err)
+	}
+	handshake.Write(w.data.Bytes())
+	handshake.WriteString("early")
+	if _, err = peer.Write(handshake.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := (Adapter{}).New(config.Inbound{TLS: &config.TLS{}}, protocol.Credentials{Users: map[int64]protocol.Credential{1: {Key: key}}}, protocol.Handle{
+		Stream: func(_ context.Context, _ int64, c net.Conn, _ protocol.Destination) error {
+			bs, ok := c.(*bufferedStream)
+			if !ok || !bs.HasInitialPayload() || string(bs.InitialPayload()) != "early" {
+				t.Fatal("expected initial payload on bufferedStream")
+			}
+			if bs.ReadTCPConn() != nil {
+				t.Fatal("ReadTCPConn unwrapped before buffered bytes drained")
+			}
+			if bs.WriteTCPConn() != raw.(*net.TCPConn) {
+				t.Fatal("WriteTCPConn did not unwrap raw TCPConn")
+			}
+			var buf [5]byte
+			if _, err := io.ReadFull(bs, buf[:]); err != nil || string(buf[:]) != "early" {
+				t.Fatal(err, string(buf[:]))
+			}
+			if bs.HasInitialPayload() || bs.reader != nil || bs.ReadTCPConn() != raw.(*net.TCPConn) {
+				t.Fatal("buffered reader not reclaimed or ReadTCPConn not exposed after drain")
+			}
+			if _, err := peer.Write([]byte("after")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(bs, buf[:]); err != nil || string(buf[:]) != "after" {
+				t.Fatal(err, string(buf[:]))
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.TCP(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -9,7 +9,6 @@ import (
 	"github.com/sagernet/sing/common/bufio"
 	N "github.com/sagernet/sing/common/network"
 
-	"mio/protocol"
 	"mio/protocol/singbridge"
 )
 
@@ -57,8 +56,8 @@ func (c *recordConn) CreateVectorisedWriter() (N.VectorisedWriter, bool) {
 
 type bufferedStream struct {
 	net.Conn
-	reader N.ReadWaiter
-	input  *singbridge.BufferedConn
+	singbridge.ChunkReader
+	input *singbridge.BufferedConn
 }
 
 type recordStream struct {
@@ -122,11 +121,11 @@ func bufferedRecords(local, remote net.Conn, shaped bool) (net.Conn, error) {
 }
 
 func buffered(local, _ net.Conn) (net.Conn, error) {
-	reader, ok := local.(N.ReadWaiter)
-	if !ok || reader.InitializeReadWaiter(N.ReadWaitOptions{}) {
+	reader, ok := singbridge.NewChunkReader(local)
+	if !ok {
 		return local, nil
 	}
-	s := &bufferedStream{Conn: local, reader: reader}
+	s := &bufferedStream{Conn: local, ChunkReader: reader}
 	if upstream, ok := local.(interface{ Upstream() any }); ok {
 		switch raw := upstream.Upstream().(type) {
 		case *uploadConn:
@@ -141,14 +140,6 @@ func buffered(local, _ net.Conn) (net.Conn, error) {
 		}
 	}
 	return s, nil
-}
-
-func (s *bufferedStream) ReadChunk() (protocol.Buffer, error) {
-	b, err := s.reader.WaitReadBuffer()
-	if b == nil {
-		return nil, err
-	}
-	return b, err
 }
 
 func (s *bufferedStream) CloseWrite() error {

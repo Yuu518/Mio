@@ -168,6 +168,10 @@ type stream2022 struct {
 	salt           [32]byte
 	reader, writer *ss2022.ShadowStreamCipher
 	length         [2 + shadowaead.Overhead]byte
+	next           [2 + shadowaead.Overhead]byte
+	nextPos        int
+	nextEnd        int
+	pendingSize    int
 	pending        *frame2022
 	writeMu        sync.Mutex
 }
@@ -227,9 +231,76 @@ func (c *stream2022) releasePending() {
 	}
 }
 
+func (c *stream2022) wireBuffered() int {
+	return (c.nextEnd - c.nextPos) + c.Reader.Buffered()
+}
+
+func (c *stream2022) readWireFull(p []byte) error {
+	if c.nextEnd-c.nextPos >= len(p) {
+		copy(p, c.next[c.nextPos:c.nextPos+len(p)])
+		c.nextPos += len(p)
+		if c.nextPos == c.nextEnd {
+			c.nextPos, c.nextEnd = 0, 0
+		}
+		return nil
+	}
+	got := 0
+	if c.nextPos < c.nextEnd {
+		got = copy(p, c.next[c.nextPos:c.nextEnd])
+		c.nextPos, c.nextEnd = 0, 0
+	}
+	_, err := io.ReadFull(c.BufferedConn, p[got:])
+	if err == io.EOF && got > 0 {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+func (c *stream2022) readPayloadAhead(dst []byte, n int) error {
+	got := 0
+	if c.nextPos < c.nextEnd {
+		got = copy(dst[:n], c.next[c.nextPos:c.nextEnd])
+		c.nextPos += got
+		if c.nextPos == c.nextEnd {
+			c.nextPos, c.nextEnd = 0, 0
+		}
+		if got == n {
+			return nil
+		}
+	}
+	if buffered := c.Reader.Buffered(); buffered > 0 {
+		chunk, _ := c.Reader.Peek(min(buffered, n-got))
+		copied := copy(dst[got:n], chunk)
+		c.Reader.Discard(copied)
+		got += copied
+		if got == n {
+			return nil
+		}
+	}
+	buf := dst[:n+len(c.next)]
+	for got < n {
+		r, err := c.Conn.Read(buf[got:])
+		got += r
+		if got >= n {
+			break
+		}
+		if err != nil {
+			if err == io.EOF && got > 0 {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+	}
+	if got > n {
+		c.nextPos = 0
+		c.nextEnd = copy(c.next[:], buf[n:got])
+	}
+	return nil
+}
+
 func (c *stream2022) readPayload(size int, dst []byte) (*frame2022, error) {
 	n := size + shadowaead.Overhead
-	buffered := c.Reader.Buffered() >= n
+	buffered := c.nextPos == c.nextEnd && c.Reader.Buffered() >= n
 	var frame *frame2022
 	if dst == nil || len(dst) < size || !buffered && len(dst) < n {
 		frame = takeFrame(n)
@@ -241,7 +312,11 @@ func (c *stream2022) readPayload(size int, dst []byte) (*frame2022, error) {
 		data, _ := c.Reader.Peek(n)
 		_, err = c.reader.DecryptTo(dst, data)
 		c.Reader.Discard(n)
-	} else if _, err = io.ReadFull(c.BufferedConn, dst[:n]); err == nil {
+	} else if frame != nil && cap(dst) >= n+len(c.next) {
+		if err = c.readPayloadAhead(dst, n); err == nil {
+			_, err = c.reader.DecryptInPlace(dst[:n])
+		}
+	} else if err = c.readWireFull(dst[:n]); err == nil {
 		_, err = c.reader.DecryptInPlace(dst[:n])
 	}
 	if err != nil {
@@ -258,7 +333,7 @@ func (c *stream2022) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	if c.pending == nil {
-		size, err := c.readLength()
+		size, err := c.nextLength()
 		if err != nil {
 			return 0, err
 		}
@@ -284,7 +359,7 @@ func (c *stream2022) ReadChunk() (protocol.Buffer, error) {
 		c.pending = nil
 		return frame, nil
 	}
-	size, err := c.readLength()
+	size, err := c.nextLength()
 	if err != nil {
 		return nil, err
 	}
@@ -295,9 +370,42 @@ func (c *stream2022) ReadChunk() (protocol.Buffer, error) {
 	return b, nil
 }
 
+func (c *stream2022) TryReadChunk() (protocol.Buffer, error) {
+	if c.pending != nil {
+		frame := c.pending
+		c.pending = nil
+		return frame, nil
+	}
+	if c.pendingSize == 0 {
+		if c.wireBuffered() < len(c.length) {
+			return nil, nil
+		}
+		size, err := c.readLength()
+		if err != nil {
+			return nil, err
+		}
+		c.pendingSize = size
+	}
+	if c.wireBuffered() < c.pendingSize+shadowaead.Overhead {
+		return nil, nil
+	}
+	size := c.pendingSize
+	c.pendingSize = 0
+	return c.readPayload(size, nil)
+}
+
+func (c *stream2022) nextLength() (int, error) {
+	if c.pendingSize > 0 {
+		size := c.pendingSize
+		c.pendingSize = 0
+		return size, nil
+	}
+	return c.readLength()
+}
+
 func (c *stream2022) readLength() (int, error) {
 	header := c.length[:]
-	if _, err := io.ReadFull(c.BufferedConn, header); err != nil {
+	if err := c.readWireFull(header); err != nil {
 		return 0, err
 	}
 	data, err := c.reader.DecryptInPlace(header)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/common/uot"
@@ -81,6 +82,18 @@ func Connected(local, remote net.Conn) (net.Conn, error) {
 	}
 	if c, ok := local.(*socks.LazyConn); ok {
 		return c.Conn, nil
+	}
+	if cached, ok := local.(*bufio.CachedConn); ok {
+		if tcp, ok := cached.Conn.(*net.TCPConn); ok {
+			b := cached.ReadCached()
+			if b == nil || b.IsEmpty() {
+				if b != nil {
+					b.Release()
+				}
+				return tcp, nil
+			}
+			return &cachedStream{Conn: tcp, buf: b}, nil
+		}
 	}
 	return local, nil
 }

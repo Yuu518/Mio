@@ -79,6 +79,16 @@ type DatagramBuffer = Buffer
 type StreamReader interface {
 	ReadChunk() (Buffer, error)
 }
+type BufferedStreamReader interface {
+	StreamReader
+	TryReadChunk() (Buffer, error)
+}
+type TCPReader interface {
+	ReadTCPConn() *net.TCPConn
+}
+type TCPWriter interface {
+	WriteTCPConn() *net.TCPConn
+}
 type StreamWriter interface {
 	PrepareWrite([]byte) ([]byte, func([]byte) (int, error))
 }

@@ -35,6 +35,10 @@ func waitN(ctx context.Context, l *ratelimit.Limiter, n int) error {
 
 type metered struct {
 	active           sync.RWMutex
+	timerMu          sync.Mutex
+	started          time.Time
+	last             atomic.Int64
+	stopped          bool
 	cancel           context.CancelCauseFunc
 	upload, download atomic.Uint64
 	net.Conn
@@ -49,10 +53,27 @@ type metered struct {
 
 func Meter(ctx context.Context, c net.Conn, counter *accounting.Counter, b *Bandwidth, idle time.Duration, release func(Totals, error)) net.Conn {
 	ctx, cancel := context.WithCancelCause(ctx)
-	m := &metered{cancel: cancel, Conn: c, ctx: ctx, counter: counter, bandwidth: b, idle: idle, release: release}
-	m.timer = time.AfterFunc(idle, func() { cancel(context.DeadlineExceeded) })
+	m := &metered{started: time.Now(), cancel: cancel, Conn: c, ctx: ctx, counter: counter, bandwidth: b, idle: idle, release: release}
+	m.timerMu.Lock()
+	m.timer = time.AfterFunc(idle, m.expire)
+	m.timerMu.Unlock()
 	context.AfterFunc(ctx, func() { m.Close() })
 	return m
+}
+
+func (m *metered) expire() {
+	m.timerMu.Lock()
+	if m.stopped || m.ctx.Err() != nil {
+		m.timerMu.Unlock()
+		return
+	}
+	if remaining := m.idle - (time.Since(m.started) - time.Duration(m.last.Load())); remaining > 0 {
+		m.timer.Reset(remaining)
+		m.timerMu.Unlock()
+		return
+	}
+	m.timerMu.Unlock()
+	m.cancel(context.DeadlineExceeded)
 }
 
 func (m *metered) Write(data []byte) (int, error) {
@@ -68,7 +89,7 @@ func (m *metered) Write(data []byte) (int, error) {
 	if n > 0 {
 		m.counter.Upload.Add(uint64(n))
 		m.upload.Add(uint64(n))
-		m.timer.Reset(m.idle)
+		m.last.Store(int64(time.Since(m.started)))
 	}
 	return n, err
 }
@@ -85,7 +106,7 @@ func (m *metered) Read(data []byte) (int, error) {
 		}
 		m.counter.Download.Add(uint64(n))
 		m.download.Add(uint64(n))
-		m.timer.Reset(m.idle)
+		m.last.Store(int64(time.Since(m.started)))
 	}
 	return n, err
 }
@@ -96,7 +117,10 @@ func (m *metered) Close() error {
 		err = m.Conn.Close()
 		m.active.Lock()
 		defer m.active.Unlock()
+		m.timerMu.Lock()
+		m.stopped = true
 		m.timer.Stop()
+		m.timerMu.Unlock()
 		m.release(Totals{m.upload.Load(), m.download.Load()}, context.Cause(m.ctx))
 	})
 	return err

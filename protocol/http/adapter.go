@@ -22,7 +22,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 	if err != nil {
 		return nil, err
 	}
-	return &protocol.Server{TCP: func(ctx context.Context, conn net.Conn) error {
+	return &protocol.Server{Connected: singbridge.Connected, TCP: func(ctx context.Context, conn net.Conn) error {
 		return proxy.HandleConnectionEx(ctx, conn, proxy.NewReader(conn), auth, handler, M.SocksaddrFromNet(conn.RemoteAddr()), nil)
 	}}, nil
 }

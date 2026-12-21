@@ -651,6 +651,299 @@ func TestWrappedWriteSizeAndRateBurst(t *testing.T) {
 	}
 }
 
+func TestPromoteFallbackAndUploadPreference(t *testing.T) {
+	b, err := NewBuffers(1, 2*Small+(medium-Small)+Small, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := b.promote(take(b.small, Small))
+	if len(buf) != medium || b.spare.Load() != Small {
+		t.Fatalf("got %d spare %d", len(buf), b.spare.Load())
+	}
+	b.release(buf)
+	if b.spare.Load() != (medium-Small)+Small {
+		t.Fatalf("spare leaked: %d", b.spare.Load())
+	}
+
+	b2, err := NewBuffers(1, 2*Small+Bulk, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count atomic.Uint64
+	var active atomic.Int64
+	var bw Bandwidth
+	dst := &sizedConn{}
+	up := direction{&count, &bw.up, &active, new(uint64)}
+	if err = b2.pump(t.Context(), &sizedConn{left: Bulk}, dst, up, take(b2.small, Small), 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if dst.largest != Large || dst.writes != 4 || count.Load() != Bulk || b2.spare.Load() != Bulk {
+		t.Fatalf("fast small promotion failed: largest=%d writes=%d spare=%d", dst.largest, dst.writes, b2.spare.Load())
+	}
+
+	var c accounting.Counter
+	var total Totals
+	local := &largeBufferConn{sizedConn: sizedConn{left: Bulk}}
+	remote := &sizedConn{}
+	local.Conn, remote.Conn = net.Pipe()
+	defer local.Close()
+	if err = b2.Transfer(t.Context(), local, remote, &c, &Bandwidth{}, time.Minute, time.Second, 0, false, &total); err != nil {
+		t.Fatal(err)
+	}
+	if (remote.largest != medium && remote.largest != Large) || total.Upload != Bulk || c.Upload.Load() != Bulk || b2.spare.Load() != Bulk {
+		t.Fatalf("upload large buffer preference failed: largest=%d total=%d spare=%d", remote.largest, total.Upload, b2.spare.Load())
+	}
+
+	b3, err := NewBuffers(1, 2*Small+2*Bulk, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = accounting.Counter{}
+	total = Totals{}
+	local2 := &largeBufferConn{sizedConn: sizedConn{left: Bulk}}
+	remote2 := &sizedConn{}
+	local2.Conn, remote2.Conn = net.Pipe()
+	defer local2.Close()
+	if err = b3.Transfer(t.Context(), local2, remote2, &c, &Bandwidth{}, time.Minute, time.Second, 0, false, &total); err != nil {
+		t.Fatal(err)
+	}
+	if remote2.largest != Large || total.Upload != Bulk || c.Upload.Load() != Bulk || b3.spare.Load() != 2*Bulk {
+		t.Fatalf("upload funded large buffer preference failed: largest=%d total=%d spare=%d", remote2.largest, total.Upload, b3.spare.Load())
+	}
+}
+
+type vectorChunk struct {
+	data     []byte
+	released *atomic.Int32
+}
+
+func (c *vectorChunk) Bytes() []byte { return c.data }
+func (c *vectorChunk) Release()      { c.released.Add(1) }
+
+type batchChunkReader struct {
+	batches  [][][]byte
+	index    int
+	queue    [][]byte
+	released atomic.Int32
+	tryCalls atomic.Int32
+}
+
+func (r *batchChunkReader) ReadChunk() (protocol.Buffer, error) {
+	if len(r.queue) > 0 {
+		d := r.queue[0]
+		r.queue = r.queue[1:]
+		return &vectorChunk{d, &r.released}, nil
+	}
+	if r.index >= len(r.batches) {
+		return nil, io.EOF
+	}
+	batch := r.batches[r.index]
+	r.index++
+	r.queue = batch[1:]
+	return &vectorChunk{batch[0], &r.released}, nil
+}
+
+func (r *batchChunkReader) TryReadChunk() (protocol.Buffer, error) {
+	r.tryCalls.Add(1)
+	if len(r.queue) == 0 {
+		return nil, nil
+	}
+	d := r.queue[0]
+	r.queue = r.queue[1:]
+	return &vectorChunk{d, &r.released}, nil
+}
+
+func TestForwardChunksVectorized(t *testing.T) {
+	dst, peer := pair(t)
+	src := &batchChunkReader{
+		batches: [][][]byte{
+			{[]byte("alpha-"), []byte("beta-"), []byte("gamma-")},
+			{[]byte("delta")},
+		},
+	}
+	var count atomic.Uint64
+	var active atomic.Int64
+	var bw Bandwidth
+	total := new(uint64)
+	up := direction{&count, &bw.up, &active, total}
+	done := make(chan error, 1)
+	go func() {
+		err := new(Buffers).forwardChunks(t.Context(), src, dst, up, nil)
+		dst.(*net.TCPConn).CloseWrite()
+		done <- err
+	}()
+	got, err := io.ReadAll(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	want := "alpha-beta-gamma-delta"
+	if string(got) != want || count.Load() != uint64(len(want)) || *total != uint64(len(want)) || src.released.Load() != 4 {
+		t.Fatalf("got=%q count=%d total=%d released=%d", got, count.Load(), *total, src.released.Load())
+	}
+
+	limited := &batchChunkReader{
+		batches: [][][]byte{{make([]byte, 64), make([]byte, 64)}},
+	}
+	bw.Update(1, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dst2, _ := pair(t)
+	count.Store(0)
+	*total = 0
+	err = new(Buffers).forwardChunks(ctx, limited, dst2, up, nil)
+	if !errors.Is(err, context.Canceled) || count.Load() != 0 || *total != 0 || limited.released.Load() != 1 || limited.tryCalls.Load() != 0 {
+		t.Fatalf("limited batch leak: err=%v count=%d released=%d tryCalls=%d", err, count.Load(), limited.released.Load(), limited.tryCalls.Load())
+	}
+
+	btSrc := &batchChunkReader{
+		batches: [][][]byte{{[]byte("\x13Bit"), []byte("Torrent protocol"), []byte("extra")}},
+	}
+	dst3, _ := pair(t)
+	var bwNone Bandwidth
+	count.Store(0)
+	*total = 0
+	ctx3, cancel3 := context.WithCancelCause(t.Context())
+	defer cancel3(nil)
+	filter := &uploadFilter{dst: dst3, cancel: cancel3}
+	err = new(Buffers).forwardChunks(ctx3, btSrc, dst3, direction{&count, &bwNone.up, &active, total}, filter)
+	if err == nil || count.Load() != 0 || *total != 0 || btSrc.released.Load() != 2 || btSrc.tryCalls.Load() != 0 {
+		t.Fatalf("bittorrent batch bypass: err=%v count=%d total=%d released=%d tryCalls=%d", err, count.Load(), *total, btSrc.released.Load(), btSrc.tryCalls.Load())
+	}
+}
+
+type delayedTCPConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (c *delayedTCPConn) Read(p []byte) (int, error) {
+	if len(c.prefix) > 0 {
+		n := copy(p, c.prefix)
+		c.prefix = c.prefix[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *delayedTCPConn) ReadTCPConn() *net.TCPConn {
+	if len(c.prefix) > 0 {
+		return nil
+	}
+	tcp, _ := c.Conn.(*net.TCPConn)
+	return tcp
+}
+
+func (c *delayedTCPConn) WriteTCPConn() *net.TCPConn {
+	tcp, _ := c.Conn.(*net.TCPConn)
+	return tcp
+}
+
+func TestDynamicTCPConnSpliceUpgrade(t *testing.T) {
+	b, err := NewBuffers(1, 2*Small+4*Bulk, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, localRaw := pair(t)
+	remote, server := pair(t)
+	original := spliceTCP
+	defer func() { spliceTCP = original }()
+	var spliceCalls atomic.Int32
+	spliceTCP = func(_ context.Context, src, dst *net.TCPConn, _ direction) (bool, error) {
+		if src == nil || dst == nil {
+			t.Error("nil TCPConn passed to splice")
+		}
+		spliceCalls.Add(1)
+		return false, nil
+	}
+	wrapped := &delayedTCPConn{Conn: localRaw, prefix: []byte("HEAD")}
+	var c accounting.Counter
+	var total Totals
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Transfer(t.Context(), wrapped, remote, &c, &Bandwidth{}, time.Minute, time.Second, 0, false, &total)
+	}()
+	payload := bytes.Repeat([]byte("z"), 2*Small)
+	go func() {
+		client.Write(payload)
+		client.(*net.TCPConn).CloseWrite()
+	}()
+	got, err := io.ReadAll(server)
+	server.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	want := append([]byte("HEAD"), payload...)
+	if !bytes.Equal(got, want) || spliceCalls.Load() != 1 || total.Upload != uint64(len(want)) {
+		t.Fatalf("got=%d want=%d spliceCalls=%d total=%d", len(got), len(want), spliceCalls.Load(), total.Upload)
+	}
+}
+
+func TestMeterConcurrentReadWrite(t *testing.T) {
+	a, b := pair(t)
+	var counter accounting.Counter
+	released := make(chan Totals, 1)
+	m := Meter(t.Context(), a, &counter, &Bandwidth{}, 80*time.Millisecond, func(tot Totals, _ error) {
+		released <- tot
+	})
+	defer m.Close()
+	const chunks = 32
+	block := bytes.Repeat([]byte{9}, 1024)
+	errCh := make(chan error, 3)
+	go func() {
+		buf := make([]byte, len(block))
+		for range chunks {
+			if _, err := io.ReadFull(b, buf); err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := b.Write(block); err != nil {
+				errCh <- err
+				return
+			}
+		}
+		errCh <- nil
+	}()
+	go func() {
+		for range chunks {
+			if _, err := m.Write(block); err != nil {
+				errCh <- err
+				return
+			}
+		}
+		errCh <- nil
+	}()
+	go func() {
+		buf := make([]byte, len(block))
+		for range chunks {
+			if _, err := io.ReadFull(m, buf); err != nil {
+				errCh <- err
+				return
+			}
+		}
+		errCh <- nil
+	}()
+	for range 3 {
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case tot := <-released:
+		want := uint64(chunks * len(block))
+		if tot.Upload != want || tot.Download != want || counter.Upload.Load() != want || counter.Download.Load() != want {
+			t.Fatalf("totals=%+v counter=%d/%d want=%d", tot, counter.Upload.Load(), counter.Download.Load(), want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("metered connection did not expire after idle")
+	}
+}
+
 func BenchmarkRelay(b *testing.B) {
 	for _, mode := range []string{"memory", "default", "bbolt"} {
 		b.Run(mode, func(b *testing.B) {

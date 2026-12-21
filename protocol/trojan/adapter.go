@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
@@ -23,11 +24,67 @@ import (
 
 type Adapter struct{}
 
-type bufferedStream struct{ singbridge.BufferedConn }
+type bufferedStream struct {
+	net.Conn
+	reader  *bufio.Reader
+	drained atomic.Bool
+}
+
+func (c *bufferedStream) releaseReader() {
+	if c.reader != nil {
+		c.drained.Store(true)
+		c.reader.Reset(nil)
+		readers.Put(c.reader)
+		c.reader = nil
+	}
+}
+
+func (c *bufferedStream) HasInitialPayload() bool {
+	return !c.drained.Load() && c.reader != nil && c.reader.Buffered() > 0
+}
 
 func (c *bufferedStream) InitialPayload() []byte {
-	data, _ := c.Reader.Peek(c.Reader.Buffered())
+	if c.drained.Load() || c.reader == nil {
+		return nil
+	}
+	data, _ := c.reader.Peek(c.reader.Buffered())
 	return data
+}
+
+func (c *bufferedStream) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if c.reader != nil {
+		n, err := c.reader.Read(p)
+		if c.reader.Buffered() == 0 {
+			c.releaseReader()
+		}
+		if n > 0 || err != nil {
+			return n, err
+		}
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *bufferedStream) ReadTCPConn() *net.TCPConn {
+	if !c.drained.Load() {
+		return nil
+	}
+	tcp, _ := c.Conn.(*net.TCPConn)
+	return tcp
+}
+
+func (c *bufferedStream) WriteTCPConn() *net.TCPConn {
+	tcp, _ := c.Conn.(*net.TCPConn)
+	return tcp
+}
+
+func (c *bufferedStream) CloseWrite() error {
+	if w, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return w.CloseWrite()
+	}
+	return nil
 }
 
 var readers = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 512) }}
@@ -50,6 +107,12 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 		return &protocol.Server{TCP: func(ctx context.Context, conn net.Conn) error {
 			reader := readers.Get().(*bufio.Reader)
 			reader.Reset(conn)
+			defer func() {
+				if reader != nil {
+					reader.Reset(nil)
+					readers.Put(reader)
+				}
+			}()
 			head, err := reader.Peek(59)
 			if err != nil {
 				return err
@@ -72,14 +135,24 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 			switch command {
 			case 1:
 				if reader.Buffered() > 0 {
-					conn = &bufferedStream{singbridge.BufferedConn{Conn: conn, Reader: reader}}
+					bs := &bufferedStream{Conn: conn, reader: reader}
+					reader = nil
+					defer bs.releaseReader()
+					conn = bs
 				} else {
 					reader.Reset(nil)
 					readers.Put(reader)
+					reader = nil
 				}
 				return h.Stream(ctx, id, conn, singbridge.Target(addr))
 			case 3:
-				return h.Packet(ctx, id, config.Host(conn.RemoteAddr()), &packet{Conn: conn, reader: reader})
+				r := reader
+				reader = nil
+				defer func() {
+					r.Reset(nil)
+					readers.Put(r)
+				}()
+				return h.Packet(ctx, id, config.Host(conn.RemoteAddr()), &packet{Conn: conn, reader: r})
 			default:
 				return errors.New("unsupported Trojan command")
 			}
