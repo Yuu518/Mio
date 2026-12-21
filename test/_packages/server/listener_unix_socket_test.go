@@ -49,7 +49,6 @@ func TestUnixPanel(t *testing.T) {
 	defer panel.Close()
 	cfg, err := option.Decode([]byte(fmt.Sprintf(`panels:
   - name: demo
-    type: xboard
     api: {version: 2, token: local-test, url: %s}
     sync: {mode: poll}
     nodes:

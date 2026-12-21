@@ -113,7 +113,6 @@ func TestXBoardMachine(t *testing.T) {
 	check(t, os.WriteFile(filepath.Join(dir, "token"), []byte("local-test"), 0600))
 	c, err := option.Decode([]byte(fmt.Sprintf(`panels:
   - name: main
-    type: xboard
     api: {version: 2, url: %s, token-file: token}
     machine-id: 7
     permissions: {protocols: [snell], ports: [%d]}

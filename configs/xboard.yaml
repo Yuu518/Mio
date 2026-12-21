@@ -6,9 +6,7 @@ state:
 
 panels:
   - name: main
-    type: xboard
     api:
-      version: 2
       url: https://panel.example.com
       token: "REPLACE_WITH_XBOARD_MACHINE_TOKEN"
     machine-id: 1

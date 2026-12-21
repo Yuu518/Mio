@@ -12,10 +12,6 @@
 sync:
   mode: auto
   max-stale: 6h
-  reconnect:
-    initial-delay: 2s
-    max-delay: 2m
-    jitter-ratio: 0.2
 snapshot:
   enabled: true
 ```
@@ -28,7 +24,6 @@ snapshot:
 | --- | --- |
 | `poll` | 默认值。定期通过 HTTP 拉取。V1 仅支持此模式 |
 | `auto` | 尝试协商 WebSocket 通知，定期通过 HTTP 校准 |
-| `notify` | 用 WebSocket 消息触发刷新，用户数据通过 HTTP 拉取 |
 | `delta` | 面板支持时直接应用用户增删和变更，不支持时使用通知。遇到无法确认的事件会重新拉取全量数据 |
 
 机器成员变动通过通知刷新。WebSocket 使用独立主机时参阅 [`websocket-host`](permissions.md#websocket-host)。
@@ -49,15 +44,9 @@ snapshot:
 | 指定节点明确停用，或 HTTP 410 携带 `X-Xboard-Node-State: unavailable` | 关闭节点并清除对应离线快照 |
 | 离线期限已过 | 停止使用过期授权，等待重新同步 |
 
-### reconnect
+### 自动重连
 
-WebSocket 断开后逐步延长重连间隔。
-
-| 字段 | 默认值 | 说明 |
-| --- | --- | --- |
-| `initial-delay` | `2s` | 初始间隔，至少 `1s` |
-| `max-delay` | `2m` | 不小于初始间隔，不超过 `1h` |
-| `jitter-ratio` | `0` | 范围 0 到 1。`0.2` 表示在基准间隔上下浮动最多 20% |
+WebSocket 断开后，Mio 从 2 秒开始重连，每次将基准间隔翻倍，最长为 2 分钟。实际等待时间在基准间隔上下随机浮动 20%。连接持续超过 1 分钟后，基准间隔恢复为 2 秒。
 
 ## snapshot
 
@@ -76,7 +65,7 @@ WebSocket 断开后逐步延长重连间隔。
 <details>
 <summary>用户更新和旧快照迁移</summary>
 
-当前快照版本为 5。升级时不兼容的旧认证快照需要在线重新拉取。沿用原状态库即可保留流量账本和证书。
+原重连基准间隔为 2 秒至 2 分钟、抖动为 0 或 20% 时，移除重连配置并将原 `notify` 改为 `auto`，其他面板设置不变即可沿用旧快照。使用过其他重连参数或更改了权限等设置时，升级后需要在线重新同步。沿用原状态库即可保留流量账本和证书。
 
 节点按用户 ID 分别加密保存用户记录。一次事务同时提交用户变动、用于防止旧列表覆盖增量的临时记录和节点校验信息。HTTP 全量列表仍需完整比较，单纯调整顺序不会重写所有用户。限速和设备限制变化无需重建协议认证表。
 

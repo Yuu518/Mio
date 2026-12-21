@@ -25,7 +25,7 @@ func TestLogConfig(t *testing.T) {
 	for _, invalid := range []string{
 		"level: warning", "level: trace", "format: test", "output: ''", "output: state.db", "output: logs/../state.db",
 		"time-zone: '+2400'", "time-zone: '-0060'", "time-zone: invalid",
-		"rotation: {max-size: 0MiB}", "rotation: {interval: 0s}", "rotation: {max-age: -1h}",
+		"rotation: {max-size: 0MiB}", "rotation: {interval: 24h}", "rotation: {compress: false}", "rotation: {max-age: -1h}",
 		"rotation: {max-backups: 0}", "rotation: {unknown: true}", "log_destinations: false", "access: true", "access: full", "access: off", "access: basic", "access: with-destination", "log-destinations: true",
 	} {
 		if _, err := Decode([]byte(logBase+"log: {"+invalid+"}"), dir); err == nil {
@@ -48,7 +48,7 @@ func TestLogPaths(t *testing.T) {
   time-zone: "+0800"
   format: json
   output: '` + output + `'
-  rotation: {max-size: 4MiB, max-age: 168h, max-backups: 4, interval: 12h, compress: false}
+  rotation: {max-size: 4MiB, max-age: 168h, max-backups: 4}
 `
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
@@ -59,7 +59,7 @@ func TestLogPaths(t *testing.T) {
 	if err != nil || c.Log.Output != filepath.Join(dir, "logs", "mio.log") || c.Log.Format != "json" || c.Log.TimeZone != "+0800" {
 		t.Fatal(c.Log, err)
 	}
-	if c.Log.Rotation != (Rotation{MaxSize: 4 << 20, MaxAge: 168 * time.Hour, MaxBackups: 4, Interval: 12 * time.Hour}) {
+	if c.Log.Rotation != (Rotation{MaxSize: 4 << 20, MaxAge: 168 * time.Hour, MaxBackups: 4, Interval: 24 * time.Hour, Compress: true}) {
 		t.Fatal(c.Log.Rotation)
 	}
 	c, err = Load(path)

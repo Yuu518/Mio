@@ -91,28 +91,32 @@ func (r *Resolver) upstream(s option.DNSServer) (transport.Upstream, error) {
 	return transport.ParseWithResolver(s.Address, client.Lookup)
 }
 
-func (r *Resolver) Start(db *kv.DB, store option.DNSStore) error {
+func (r *Resolver) Start(db *kv.DB, enabled bool) error {
+	return r.start(db, enabled, 5*time.Second, 8<<20)
+}
+
+func (r *Resolver) start(db *kv.DB, enabled bool, flush time.Duration, pending int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.started || r.ctx.Err() != nil {
 		return errors.New("resolver already started or closed")
 	}
 	r.started = true
-	if store.Enabled {
+	if enabled {
 		if db == nil || r.cache == nil {
 			return errors.New("DNS persistence requires a shared database and cache")
 		}
-		if store.Flush <= 0 || store.Pending <= 0 {
+		if flush <= 0 || pending <= 0 {
 			return errors.New("invalid DNS storage settings")
 		}
-		d := newPersistence(db, r.cfg.Servers, int64(store.Pending))
+		d := newPersistence(db, r.cfg.Servers, pending)
 		r.cache.disk = d
 		d.cache = r.cache
 		if err := d.restore(r); err != nil {
 			return err
 		}
 		r.disk = d
-		r.workers.Go(func() { d.run(r.ctx, store.Flush) })
+		r.workers.Go(func() { d.run(r.ctx, flush) })
 	} else if db != nil {
 		r.workers.Go(func() { clearCache(r.ctx, db) })
 	}

@@ -23,7 +23,6 @@ type User struct {
 	ID             int64       `yaml:"-"`
 	UUID           string      `yaml:"uuid-file"`
 	PSK            string      `yaml:"psk-file"`
-	Key            string      `yaml:"key-file"`
 	MaxConnections int         `yaml:"-"`
 	Rate           userRate    `yaml:"-"`
 }

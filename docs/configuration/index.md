@@ -35,7 +35,7 @@ timeouts: {}
 | `route` | [路由](route/index.md) | 默认直连 |
 | `outbounds` | [出站](outbound.md)列表 | 可使用内置直连和拒绝动作 |
 | `limits` | [资源限制](limits.md) | 使用默认并发和缓冲上限 |
-| `timeouts` | [超时](timeouts.md) | 使用默认握手、空闲和关停时间 |
+| `timeouts` | [超时](timeouts.md) | 使用默认握手和空闲时间 |
 
 > **上线前检查访问范围。** 默认直连包括服务器可达的回环、私网和 Tailscale 服务。只开放指定目标时，先写[允许规则](route/rule.md#只允许访问一项服务)，再设 `route.final: reject`。默认日志会记录本地用户名称或面板用户 ID，以及目标地址。
 
@@ -90,11 +90,28 @@ Mio 只在启动时读取主配置。修改 YAML 或本地入站的用户凭据�
 
 ## 迁移配置
 
-未知字段会导致检查失败。旧文件可按下表逐项迁移，保留原节点名和状态库路径。旧的本地数字 ID 不会自动映射到新名称，`default` 仍使用内部编号 1。
+未知字段会导致检查失败。旧文件可按下表逐项迁移，保留原节点名和状态库路径。升级时先用新版本执行 `mio check`。旧的本地数字 ID 不会自动映射到新名称，`default` 仍使用内部编号 1。
 
 | 旧写法 | 当前写法 |
 | --- | --- |
-| 顶层 `version` | 删除。面板 API 版本写在 `panels[].api.version`，Snell 和 TUIC 版本写在相应入站下 |
+| 顶层 `version` | 删除。Snell 继续在入站下指定版本，TUIC 固定为 v5 |
+| `state.traffic-checkpoint-interval` | 删除，流量检查点固定为 5 秒 |
+| `state.store-dns` 对象 | 改为 `store-dns: true` 或 `false`，沿用原 `enabled` 值。移除 `flush-interval` 和 `max-pending-bytes` |
+| `dns.cache.prefetch` 对象 | 改为 `prefetch: true` 或 `false`，沿用原 `enabled` 值。移除 `remaining-ttl-ratio`、`jitter` 和 `retry-interval` |
+| `dns.cache.optimistic.retry-interval` | 删除，保留 `enabled` 和 `max-stale` |
+| `panels[].type: xboard` | 删除。`api.version` 默认为 `2`，V1 继续填写 `1` |
+| `sync.reconnect`、`sync.mode: notify` | 删除重连参数，原 `notify` 改为 `auto`。保留原有拉取和上报周期，升级前核对[离线快照兼容性](panel/sync.md#snapshot) |
+| `permissions.plugins.<插件名>.name` | 删除，插件名取自映射键。本地入站的 `plugin.name` 仍需填写 |
+| `outbounds[].type: direct` | 删除，保留 `name` 和 `bind-address`。规则集仍需指定 `type` |
+| `multiplex.protocol` | 删除，服务端自动识别复用协议 |
+| TUIC 的 `version`、TUIC 和 Hysteria 2 的 `transport.type` | 删除。如果 `transport` 没有其他参数，删除整个对象 |
+| Hysteria 2 的 `obfs.type` | 使用 Salamander 时只保留 `obfs.password-file`。原为 `none` 时删除整个 `obfs` |
+| Shadowsocks 单用户或 `users[]` 的 `key-file` | 改为 `password-file`。保留 `server-key-file` 和面板 TLS 的 `key-file` |
+| `limits.max-handshakes`、`limits.buffers` | 删除。根据连接、流和 UDP 会话上限[自动计算预算](limits.md#自动计算的预算) |
+| `timeouts.half-close`、`timeouts.shutdown` | 删除。半关闭等待 30 秒，关停等待 15 秒 |
+| `log.rotation.interval`、`log.rotation.compress` | 删除。轮转周期为 24 小时，归档自动压缩。仍可设置 `max-age` |
+| `dns.cache.max-entries` | 删除。由 [`max-memory`](dns/cache.md#max-memory) 决定条目上限。内存限制关闭时仍限制为 65536 条 |
+| TUIC 和 Hysteria 2 的 `transport.max-streams`、`transport.max-idle-timeout` | 删除。可保留两个接收窗口参数。全局 `limits.max-streams` 仍可设置 |
 | `log.access` | 删除，使用 [`log.level`](log.md#level) |
 | 本地 `listeners`、`protocol` 和 `settings` | 改用 `inbounds`、`type`，协议参数直接放在入站内。XBoard 指定节点仍用 `protocol` |
 | 本地入站的 `id`、`users[].id` | 单用户简写删除 `id`，用户列表改填 [`name`](shared/user.md#name)。Mixed 只使用用户名。同步将本地路由的 [`user`](route/rule.md#user) 改为名称。XBoard 保留数字 ID |
@@ -137,6 +154,6 @@ Mio 只在启动时读取主配置。修改 YAML 或本地入站的用户凭据�
 
 ## 全局资源与超时
 
-增加并发流数时一起核对 [TCP 缓冲预算](limits.md#buffers)。遇到连接提前关闭时，按[握手、空闲和半关闭阶段](timeouts.md)检查对应时限。
+Mio 根据并发上限[自动计算握手和缓冲预算](limits.md#自动计算的预算)。遇到连接提前关闭时，按[握手、空闲和半关闭阶段](timeouts.md)检查对应时限。
 
 [文档首页](../README.md) · [本地入站](inbound/index.md) · [XBoard 面板](panel/index.md)

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,9 +66,15 @@ type PanelReport struct {
 }
 
 type PanelRetry struct {
-	Initial time.Duration `yaml:"initial-delay"`
-	Max     time.Duration `yaml:"max-delay"`
-	Jitter  float64       `yaml:"jitter-ratio"`
+	Initial time.Duration
+	Max     time.Duration
+	Jitter  float64
+}
+
+type panelPlugin struct {
+	Path    string   `yaml:"path"`
+	Options string   `yaml:"options"`
+	Args    []string `yaml:"args"`
 }
 
 func (p *Panel) ValidateToken() error {
@@ -84,12 +89,11 @@ func (p *Panel) ValidateToken() error {
 
 type panelOptions struct {
 	Name      string      `yaml:"name"`
-	Type      string      `yaml:"type"`
 	Enabled   *bool       `yaml:"enabled"`
 	MachineID *int64      `yaml:"machine-id"`
 	Nodes     []panelNode `yaml:"nodes"`
 	API       struct {
-		Version   int           `yaml:"version"`
+		Version   *int          `yaml:"version"`
 		Variant   string        `yaml:"variant"`
 		URL       string        `yaml:"url"`
 		Token     string        `yaml:"token" json:"-"`
@@ -97,21 +101,20 @@ type panelOptions struct {
 		Timeout   time.Duration `yaml:"timeout"`
 	} `yaml:"api"`
 	Permissions struct {
-		Protocols      []string          `yaml:"protocols"`
-		Ports          []uint16          `yaml:"ports"`
-		AcceptRoutes   bool              `yaml:"accept-routes"`
-		LocalOutbounds []string          `yaml:"local-outbounds"`
-		AcceptCustom   bool              `yaml:"accept-custom-outbounds"`
-		RealityTargets []string          `yaml:"reality-targets"`
-		Plugins        map[string]Plugin `yaml:"plugins"`
-		UnixDir        string            `yaml:"unix-socket-dir"`
-		WSHost         string            `yaml:"websocket-host"`
+		Protocols      []string               `yaml:"protocols"`
+		Ports          []uint16               `yaml:"ports"`
+		AcceptRoutes   bool                   `yaml:"accept-routes"`
+		LocalOutbounds []string               `yaml:"local-outbounds"`
+		AcceptCustom   bool                   `yaml:"accept-custom-outbounds"`
+		RealityTargets []string               `yaml:"reality-targets"`
+		Plugins        map[string]panelPlugin `yaml:"plugins"`
+		UnixDir        string                 `yaml:"unix-socket-dir"`
+		WSHost         string                 `yaml:"websocket-host"`
 	} `yaml:"permissions"`
 	Sync struct {
-		Mode      string        `yaml:"mode"`
-		Pull      time.Duration `yaml:"pull-interval"`
-		MaxStale  time.Duration `yaml:"max-stale"`
-		Reconnect PanelRetry    `yaml:"reconnect"`
+		Mode     string        `yaml:"mode"`
+		Pull     time.Duration `yaml:"pull-interval"`
+		MaxStale time.Duration `yaml:"max-stale"`
 	} `yaml:"sync"`
 	Report struct {
 		PanelReport `yaml:",inline"`
@@ -137,13 +140,24 @@ type panelNode struct {
 
 func (o panelOptions) panel() Panel {
 	a, p := o.API, o.Permissions
+	version := 2
+	if a.Version != nil {
+		version = *a.Version
+	}
+	var plugins map[string]Plugin
+	if p.Plugins != nil {
+		plugins = make(map[string]Plugin, len(p.Plugins))
+		for name, plugin := range p.Plugins {
+			plugins[name] = Plugin{Path: plugin.Path, Options: plugin.Options, Args: plugin.Args}
+		}
+	}
 	return Panel{
-		Name: o.Name, Type: o.Type, Enabled: o.Enabled, TLS: o.TLS, Snapshot: o.Snapshot,
-		Version: a.Version, Variant: a.Variant, URL: a.URL, Token: a.Token, TokenFile: a.TokenFile, Timeout: a.Timeout,
-		Protocols: p.Protocols, Ports: p.Ports, RealityTargets: p.RealityTargets, Plugins: p.Plugins,
+		Name: o.Name, Type: "xboard", Enabled: o.Enabled, TLS: o.TLS, Snapshot: o.Snapshot,
+		Version: version, Variant: a.Variant, URL: a.URL, Token: a.Token, TokenFile: a.TokenFile, Timeout: a.Timeout,
+		Protocols: p.Protocols, Ports: p.Ports, RealityTargets: p.RealityTargets, Plugins: plugins,
 		WSHost: p.WSHost, UnixDir: p.UnixDir, AllowRoutes: p.AcceptRoutes,
 		AllowedOutbounds: p.LocalOutbounds, AllowCustom: p.AcceptCustom,
-		Sync: o.Sync.Mode, Pull: o.Sync.Pull, MaxStale: o.Sync.MaxStale, Retry: o.Sync.Reconnect,
+		Sync: o.Sync.Mode, Pull: o.Sync.Pull, MaxStale: o.Sync.MaxStale,
 		Push: o.Report.Interval, Report: o.Report.PanelReport,
 		RateScope: o.UserPolicy.RateScope, DeviceLimit: o.UserPolicy.DeviceLimit,
 	}
@@ -231,14 +245,11 @@ func expandPanels(panels []panelOptions, names map[string]bool) ([]Panel, error)
 }
 
 func (p *Panel) prepare(machine bool) error {
-	if p.Type != "xboard" {
-		return errors.New("type: expected xboard")
-	}
 	if p.Version != 1 && p.Version != 2 {
 		return errors.New("api.version: expected 1 or 2")
 	}
-	if p.Sync != "" && p.Sync != "poll" && p.Sync != "auto" && p.Sync != "delta" && p.Sync != "notify" {
-		return errors.New("sync.mode: expected poll, auto, delta or notify")
+	if p.Sync != "" && p.Sync != "poll" && p.Sync != "auto" && p.Sync != "delta" {
+		return errors.New("sync.mode: expected poll, auto or delta")
 	}
 	if p.Version == 1 {
 		if machine {
@@ -270,18 +281,7 @@ func (p *Panel) prepare(machine bool) error {
 	if p.MaxStale < 0 || p.MaxStale > 0 && p.MaxStale < time.Second {
 		return errors.New("sync.max-stale: expected 0s or at least 1s")
 	}
-	if p.Retry.Initial == 0 {
-		p.Retry.Initial = 2 * time.Second
-	}
-	if p.Retry.Max == 0 {
-		p.Retry.Max = 2 * time.Minute
-	}
-	if p.Retry.Initial < time.Second || p.Retry.Max < p.Retry.Initial || p.Retry.Max > time.Hour {
-		return errors.New("sync.reconnect: expected 1s <= initial-delay <= max-delay <= 1h")
-	}
-	if p.Retry.Jitter < 0 || p.Retry.Jitter > 1 || math.IsNaN(p.Retry.Jitter) {
-		return errors.New("sync.reconnect.jitter-ratio: expected 0..1")
-	}
+	p.Retry = PanelRetry{Initial: 2 * time.Second, Max: 2 * time.Minute, Jitter: 0.2}
 	p.AutoPull, p.AutoPush = p.Pull == 0, p.Push == 0
 	for _, d := range []struct {
 		name     string

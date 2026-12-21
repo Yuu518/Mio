@@ -167,7 +167,7 @@ func BenchmarkSS2022UDPEcho(b *testing.B) {
 	in := cfg.Inbounds[0]
 	serverKey, err := os.ReadFile(in.ServerKeyFile)
 	check(b, err)
-	userKey, err := os.ReadFile(in.Users[0].Key)
+	userKey, err := os.ReadFile(in.Users[0].Password)
 	check(b, err)
 
 	echoConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})

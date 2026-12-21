@@ -77,18 +77,12 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 	file := fileConfig{Options: &c}
 	c.Log = defaultLog()
 	c.State.Path = "state.db"
-	c.State.StoreDNS.Flush = 5 * time.Second
-	c.State.StoreDNS.Pending = 8 << 20
 	c.State.Checkpoint = 5 * time.Second
 	c.Limits.Connections = 2000
 	c.Limits.UDP = 2000
 	c.Limits.UDPPerIP = 128
-	c.Limits.Handshakes = 128
 	c.Limits.Streams = 4000
 	c.Limits.Users = 50000
-	c.Limits.Buffers.TCP = 96 << 20
-	c.Limits.Buffers.Idle = 16 << 20
-	c.Limits.Buffers.Queue = 16 << 20
 	c.Timeouts.Handshake = constant.HandshakeTimeout
 	c.Timeouts.UDP = constant.UDPTimeout
 	c.Timeouts.Idle = constant.IdleTimeout
@@ -101,13 +95,8 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 	c.DNS.Cache.Enabled = true
 	c.DNS.Cache.NegativeTTL = 30 * time.Second
 	cache := &c.DNS.Cache
-	cache.MaxEntries = 65536
 	cache.MaxMemory = 64 << 20
-	cache.Prefetch.Ratio = 0.1
-	cache.Prefetch.Jitter = 2 * time.Second
-	cache.Prefetch.Retry = 30 * time.Second
 	cache.Optimistic.MaxStale = 5 * time.Minute
-	cache.Optimistic.Retry = 30 * time.Second
 	c.DNS.Listener.Network = []string{constant.NetworkUDP, constant.NetworkTCP}
 	c.DNS.Listener.Listen = "127.0.0.1:5354"
 	if err := yaml.DecodeConfig(raw, &file); err != nil {
@@ -121,58 +110,34 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 			return c, fmt.Errorf("dns.servers[%d]: %w", i, err)
 		}
 	}
-	store := c.State.StoreDNS
-	if store.Flush < time.Millisecond || store.Flush > 24*time.Hour {
-		return c, errors.New("state.store-dns.flush-interval must be in range 1ms..24h")
-	}
-	if store.Pending < 1 || store.Pending > 1<<30 {
-		return c, errors.New("state.store-dns.max-pending-bytes must be positive and at most 1GiB")
-	}
-	if store.Enabled && (!cache.Enabled || len(c.DNS.Servers) == 0) {
+	if c.State.StoreDNS && (!cache.Enabled || len(c.DNS.Servers) == 0) {
 		return c, errors.New("state.store-dns requires dns.cache.enabled and dns.servers")
 	}
-	for _, limit := range []struct {
-		name  string
-		value int
-	}{
-		{"max-connections", c.Limits.Connections}, {"max-udp-sessions", c.Limits.UDP}, {"max-udp-sessions-per-ip", c.Limits.UDPPerIP},
-		{"max-handshakes", c.Limits.Handshakes}, {"max-streams", c.Limits.Streams}, {"max-users-per-node", c.Limits.Users},
-	} {
-		if limit.value < 1 || limit.value > 1000000 {
-			return c, fmt.Errorf("limits.%s: expected 1..1000000", limit.name)
-		}
+	if err := c.Limits.prepare(); err != nil {
+		return c, err
 	}
 	for _, timeout := range []struct {
 		name  string
 		value time.Duration
 	}{
-		{"state.traffic-checkpoint-interval", c.State.Checkpoint}, {"route.dial-timeout", c.Route.DialTimeout},
+		{"route.dial-timeout", c.Route.DialTimeout},
 		{"timeouts.handshake", c.Timeouts.Handshake}, {"timeouts.tcp-idle", c.Timeouts.Idle}, {"timeouts.udp-idle", c.Timeouts.UDP},
-		{"timeouts.half-close", c.Timeouts.HalfClose}, {"timeouts.shutdown", c.Timeouts.Shutdown}, {"dns.query-timeout", c.DNS.Timeout},
-		{"dns.cache.prefetch.retry-interval", cache.Prefetch.Retry}, {"dns.cache.optimistic.max-stale", cache.Optimistic.MaxStale},
-		{"dns.cache.optimistic.retry-interval", cache.Optimistic.Retry},
+		{"dns.query-timeout", c.DNS.Timeout},
+		{"dns.cache.optimistic.max-stale", cache.Optimistic.MaxStale},
 	} {
 		if timeout.value < time.Millisecond || timeout.value > 24*time.Hour {
 			return c, fmt.Errorf("%s: duration outside 1ms..24h", timeout.name)
 		}
 	}
-	if c.Limits.Buffers.Queue < 65536 || c.Limits.Buffers.Queue > 1<<34 {
-		return c, errors.New("limits.buffers.udp-queue: expected 64KiB..16GiB")
-	}
-	if cache.MaxEntries < 0 || cache.MaxMemory < 0 {
-		return c, errors.New("dns.cache.max-entries and max-memory cannot be negative")
+	cache.MaxEntries = 65536
+	if cache.MaxMemory > 0 {
+		cache.MaxEntries = int(min(cache.MaxMemory>>10, math.MaxInt))
 	}
 	if c.DNS.Cache.NegativeTTL < 0 {
 		return c, errors.New("dns.cache.negative-ttl-max cannot be negative")
 	}
-	if (cache.Prefetch.Enabled || cache.Optimistic.Enabled) && (!cache.Enabled || len(c.DNS.Servers) == 0) {
+	if (cache.Prefetch || cache.Optimistic.Enabled) && (!cache.Enabled || len(c.DNS.Servers) == 0) {
 		return c, errors.New("advanced DNS caching requires dns.cache.enabled and dns.servers")
-	}
-	if math.IsNaN(cache.Prefetch.Ratio) || cache.Prefetch.Ratio <= 0 || cache.Prefetch.Ratio >= 1 {
-		return c, errors.New("dns.cache.prefetch.remaining-ttl-ratio must be between 0 and 1")
-	}
-	if cache.Prefetch.Jitter < 0 || cache.Prefetch.Jitter > time.Hour {
-		return c, errors.New("dns.cache.prefetch.jitter must be in range 0s..1h")
 	}
 	if c.DNS.Listener.Enabled {
 		if _, err := netip.ParseAddrPort(c.DNS.Listener.Listen); err != nil {
@@ -223,6 +188,9 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 	}
 	if err := c.Log.validate(dir, c.State.Path); err != nil {
 		return c, err
+	}
+	for i := range c.Outbounds {
+		c.Outbounds[i].Type = "direct"
 	}
 	for i := range c.Route.Sets {
 		set := &c.Route.Sets[i]
@@ -305,7 +273,6 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 				return c, fmt.Errorf("inbounds[%d].users[%d].%w", i, j, err)
 			}
 			resolve(&u.UUID)
-			resolve(&u.Key)
 			resolve(&u.PSK)
 			resolve(&u.UserKey)
 			resolve(&u.Username)

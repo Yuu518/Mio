@@ -21,7 +21,7 @@ inbounds:
     listen: "127.0.0.1"
     port: 8388
     cipher: 2022-blake3-aes-128-gcm
-    key-file: secrets/ss2022-single
+    password-file: secrets/ss2022-single
 ```
 
 客户端选择相同的 `cipher`，密码填文件中的 Base64 文本。需要远程访问时调整[监听地址](../shared/listen.md#listen)，并检查[默认路由](../route/index.md#final)。
@@ -42,9 +42,9 @@ inbounds:
     server-key-file: secrets/ss2022-server
     users:
       - name: alice
-        key-file: secrets/ss2022-alice
+        password-file: secrets/ss2022-alice
       - name: bob
-        key-file: secrets/ss2022-bob
+        password-file: secrets/ss2022-bob
 ```
 
 ## 共享字段
@@ -66,7 +66,7 @@ inbounds:
 
 ### password
 
-单用户密码或密钥，可改用 `key-file` 或 `password-file`。三者只选一个。使用 `users` 时，每个用户在列表内单独设置。
+单用户密码或密钥，可改用 `password-file` 从文件读取。两者只选一个。使用 `users` 时，每个用户在列表内单独设置。
 
 ### server-key-file
 

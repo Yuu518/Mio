@@ -59,7 +59,7 @@ func TestPacketRelay(t *testing.T) {
 				in := cfg.Inbounds[0]
 				server, e := os.ReadFile(in.ServerKeyFile)
 				check(t, e)
-				user, e := os.ReadFile(in.Users[0].Key)
+				user, e := os.ReadFile(in.Users[0].Password)
 				check(t, e)
 				key, method, network = string(server)+":"+string(user), in.Method, "udp"
 			}
@@ -163,7 +163,7 @@ func TestShadowsocksUDPRestart(t *testing.T) {
 	defer s.Close()
 	server, err := os.ReadFile(in.ServerKeyFile)
 	check(t, err)
-	old, err := os.ReadFile(in.Users[0].Key)
+	old, err := os.ReadFile(in.Users[0].Password)
 	check(t, err)
 	addr := s.ports[loopback].Conn.LocalAddr().String()
 	dst := udpEcho(t)
@@ -193,7 +193,7 @@ func TestShadowsocksUDPRestart(t *testing.T) {
 	}
 	probe(string(old), true)
 	next := base64.StdEncoding.EncodeToString([]byte("new-test-key-123"))
-	check(t, os.WriteFile(in.Users[0].Key, []byte(next), 0600))
+	check(t, os.WriteFile(in.Users[0].Password, []byte(next), 0600))
 	probe(string(old), true)
 	s = restartServer(t, s, cfg)
 	addr = s.ports[loopback].Conn.LocalAddr().String()

@@ -27,14 +27,13 @@ type inboundOptions struct {
 		ALPN     []string `yaml:"alpn"`
 	} `yaml:",inline"`
 	Obfs *struct {
-		Type     string  `yaml:"type"`
+		Type     *string `yaml:"type"`
 		Password *string `yaml:"password-file"`
 	} `yaml:"obfs"`
 	Multiplex *struct {
-		Enabled  bool   `yaml:"enabled"`
-		Protocol string `yaml:"protocol"`
-		Padding  bool   `yaml:"padding"`
-		Brutal   struct {
+		Enabled bool `yaml:"enabled"`
+		Padding bool `yaml:"padding"`
+		Brutal  struct {
 			Enabled   bool `yaml:"enabled"`
 			Bandwidth `yaml:",inline"`
 		} `yaml:"brutal"`
@@ -88,7 +87,7 @@ type protocolOptions struct {
 }
 
 type transportOptions struct {
-	Type         string   `yaml:"type"`
+	Type         *string  `yaml:"type"`
 	Path         *string  `yaml:"path"`
 	Host         *string  `yaml:"host"`
 	Hosts        []string `yaml:"hosts"`
@@ -132,7 +131,7 @@ func (o protocolOptions) apply(in *Inbound) error {
 		name    string
 		invalid bool
 	}{
-		{"version", o.Version != nil && p != "snell" && p != "tuic"},
+		{"version", o.Version != nil && p != "snell"},
 		{"mode", o.Mode != nil && (p != "snell" || value(o.Version) != 6)},
 		{"auth", o.Auth != nil && p != "snell"},
 		{"shared-psk-file", o.SharedPSK != nil && (p != "snell" || value(o.Auth) != "userkey")},
@@ -170,8 +169,8 @@ func (o protocolOptions) apply(in *Inbound) error {
 	if o.Bandwidth != nil {
 		in.UpMbps, in.DownMbps = int64(o.Bandwidth.Upload), int64(o.Bandwidth.Download)
 	}
-	if p == "tuic" && in.Version != 5 {
-		return errors.New("version: TUIC requires version 5")
+	if p == "tuic" {
+		in.Version = 5
 	}
 	if p != "snell" {
 		return nil
@@ -202,28 +201,35 @@ func (o protocolOptions) apply(in *Inbound) error {
 }
 
 func (t transportOptions) apply(in *Inbound) error {
-	http := t.Type == "ws" || t.Type == "httpupgrade" || t.Type == "h2" || t.Type == "xhttp"
+	kind := value(t.Type)
+	if in.Protocol == "tuic" || in.Protocol == "hysteria2" {
+		if t.Type != nil {
+			return errors.New("transport.type: QUIC is implicit for this protocol")
+		}
+		kind = "quic"
+	}
+	http := kind == "ws" || kind == "httpupgrade" || kind == "h2" || kind == "xhttp"
 	switch {
-	case t.Type == "":
+	case kind == "":
 		return errors.New("transport.type: required")
-	case t.Service != nil && t.Type != "grpc":
+	case t.Service != nil && kind != "grpc":
 		return errors.New("transport.service-name: requires grpc")
-	case t.Type == "grpc" && value(t.Service) == "":
+	case kind == "grpc" && value(t.Service) == "":
 		return errors.New("transport.service-name: required for grpc")
-	case t.Hosts != nil && t.Type != "h2":
+	case t.Hosts != nil && kind != "h2":
 		return errors.New("transport.hosts: requires h2")
 	case !http && t.Path != nil:
 		return errors.New("transport.path: requires an HTTP transport")
 	case !http && t.Host != nil:
 		return errors.New("transport.host: requires an HTTP transport")
-	case t.Type != "quic" && t.QUIC != nil:
-		return errors.New("transport: QUIC options require type quic")
-	case t.Type != "xhttp" && t.HTTPOptions != nil:
+	case kind != "quic" && t.QUIC != nil:
+		return errors.New("transport: QUIC options require tuic or hysteria2")
+	case kind != "xhttp" && t.HTTPOptions != nil:
 		return errors.New("transport: XHTTP options require type xhttp")
-	case t.Type != "mkcp" && t.KCPOptions != nil:
+	case kind != "mkcp" && t.KCPOptions != nil:
 		return errors.New("transport: mKCP options require type mkcp")
 	}
-	in.Transport, in.Service, in.Hosts = t.Type, value(t.Service), t.Hosts
+	in.Transport, in.Service, in.Hosts = kind, value(t.Service), t.Hosts
 	in.Host, in.Path = value(t.Host), value(t.Path)
 	in.QUIC, in.XHTTP, in.KCP = value(t.QUIC), value(t.HTTPOptions), value(t.KCPOptions)
 	return nil
@@ -312,8 +318,8 @@ func (o inboundOptions) inbound() (Inbound, error) {
 	if err := o.Settings.apply(&in); err != nil {
 		return in, err
 	}
-	if t := o.Transport; t != nil {
-		if err := t.apply(&in); err != nil {
+	if o.Transport != nil || in.Protocol == "tuic" || in.Protocol == "hysteria2" {
+		if err := value(o.Transport).apply(&in); err != nil {
 			return in, err
 		}
 	}
@@ -328,31 +334,33 @@ func (o inboundOptions) inbound() (Inbound, error) {
 		in.ALPN = t.ALPN
 	}
 	if ob := o.Obfs; ob != nil {
+		kind := value(ob.Type)
 		switch {
 		case in.Protocol == "snell" && in.Version == 5:
 			if ob.Password != nil {
 				return in, errors.New("obfs.password-file: requires hysteria2")
 			}
-			if ob.Type != "http" && ob.Type != "tls" && ob.Type != "none" {
+			if kind != "http" && kind != "tls" && kind != "none" {
 				return in, errors.New("obfs.type: expected http, tls or none")
 			}
 		case in.Protocol == "hysteria2":
-			if ob.Type != "salamander" && ob.Type != "none" {
-				return in, errors.New("obfs.type: expected salamander or none")
+			if ob.Type != nil {
+				return in, errors.New("obfs.type: hysteria2 uses salamander")
 			}
-			if (ob.Type == "salamander") != (value(ob.Password) != "") {
-				return in, errors.New("obfs.password-file: required only for salamander")
+			if value(ob.Password) == "" {
+				return in, errors.New("obfs.password-file: required for salamander")
 			}
+			kind = "salamander"
 		default:
 			return in, errors.New("obfs: requires snell v5 or hysteria2")
 		}
-		in.Obfs, in.ObfsPassword = ob.Type, value(ob.Password)
+		in.Obfs, in.ObfsPassword = kind, value(ob.Password)
 	}
 	if m := o.Multiplex; m != nil {
 		if in.Protocol != "vless" && in.Protocol != "vmess" && in.Protocol != "trojan" {
 			return in, errors.New("multiplex: requires vless, vmess or trojan")
 		}
-		in.Mux.Enabled, in.Mux.Protocol, in.Mux.Padding = m.Enabled, m.Protocol, m.Padding
+		in.Mux.Enabled, in.Mux.Padding = m.Enabled, m.Padding
 		up, down := m.Brutal.Upload, m.Brutal.Download
 		if m.Brutal.Enabled && (!m.Enabled || up == 0 || down == 0) {
 			return in, errors.New("multiplex.brutal: requires multiplex and positive upload and download rates")
@@ -409,12 +417,6 @@ func (u User) Credentials(protocol, auth string) (key, secret SecretSource, err 
 		first = "uuid"
 	case "shadowsocks":
 		first = "password"
-		if u.Key != "" {
-			if u.Password != "" {
-				return key, secret, errors.New("key-file: cannot be combined with password-file")
-			}
-			u.Password, u.Key = u.Key, ""
-		}
 	default:
 		return key, secret, errors.New("unsupported credential protocol")
 	}
@@ -424,7 +426,7 @@ func (u User) Credentials(protocol, auth string) (key, secret SecretSource, err 
 	}
 	for _, field := range []struct{ name, file, value string }{
 		{"uuid", u.UUID, u.Inline.UUID}, {"username", u.Username, u.Inline.Username}, {"password", u.Password, u.Inline.Password},
-		{"psk", u.PSK, u.Inline.PSK}, {"userkey", u.UserKey, u.Inline.UserKey}, {"key", u.Key, ""},
+		{"psk", u.PSK, u.Inline.PSK}, {"userkey", u.UserKey, u.Inline.UserKey},
 	} {
 		if field.name != first && field.name != second {
 			if field.file != "" || field.value != "" {

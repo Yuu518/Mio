@@ -6,9 +6,7 @@ state:
 
 panels:
   - name: main
-    type: xboard
     api:
-      version: 2
       url: https://panel.example.com
       token: "REPLACE_WITH_XBOARD_MACHINE_TOKEN"
     machine-id: 1
@@ -16,7 +14,5 @@ panels:
       protocols: [shadowsocks, snell]
     sync:
       mode: auto
-      reconnect:
-        jitter-ratio: 0.2
     user-policy:
       rate-limit-scope: panel-user

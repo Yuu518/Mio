@@ -39,11 +39,11 @@ func TestConfigurationPaths(t *testing.T) {
 		{"route: {concurrent-dial: yes}", "route.concurrent-dial"},
 		{"route: {block-bittorrent: yes}", "route.block-bittorrent"},
 		{"route: {rules: [{port: [1, 65536]}]}", "route.rules[0].port[1]"},
-		{"state: {store-dns: {enabled: null}}", "state.store-dns.enabled"},
+		{"state: {store-dns: {enabled: null}}", "state.store-dns"},
 		{"limits: {relay-buffer-budget: 64MiB}", "limits.relay-buffer-budget"},
 		{"panels: [{api-version: 2}]", "panels[0].api-version"},
 		{"panels: [{api: {token: [secret]}}]", "panels[0].api.token"},
-		{"panels: [{name: p, nodes: [{id: 1, protocol: snell}], type: xboard, api: {version: 2, token: secret, url: https://example.org}, permissions: {protocols: [trojan]}}]", "panels[0].nodes[0].protocol"},
+		{"panels: [{name: p, nodes: [{id: 1, protocol: snell}], api: {version: 2, token: secret, url: https://example.org}, permissions: {protocols: [trojan]}}]", "panels[0].nodes[0].protocol"},
 		{"panels: [{nodes: [{node-id: 8}]}]", "panels[0].nodes[0].node-id"},
 		{"listeners: []", "listeners"},
 		{"inbounds: [{protocol: snell}]", "inbounds[0].protocol"},
@@ -54,12 +54,12 @@ func TestConfigurationPaths(t *testing.T) {
 		{"inbounds: [{type: vless, auth: single-psk}]", "inbounds[0].auth"},
 		{"inbounds: [{type: vless, flowx: test}]", "inbounds[0].flowx"},
 		{"inbounds: [{type: vless, transport: {type: ws, service-name: ''}}]", "inbounds[0].transport.service-name"},
-		{"inbounds: [{type: vless, transport: {type: tcp, max-streams: 0}}]", "inbounds[0].transport"},
+		{"inbounds: [{type: vless, transport: {type: tcp, max-stream-receive-window: 1MiB}}]", "inbounds[0].transport"},
 		{"inbounds: [{type: snell, version: 6, auth: psk}]", "inbounds[0].auth"},
 		{"inbounds: [{type: snell, version: 6, auth: single-psk, users: [{name: alice}, {name: bob}]}]", "inbounds[0].auth"},
 		{"inbounds: [{type: snell, version: 6, auth: userkey}]", "inbounds[0].shared-psk-file"},
 		{"inbounds: [{type: snell, version: 6, auth: per-user-psk, obfs: {type: tls}}]", "inbounds[0].obfs"},
-		{"inbounds: [{type: tuic, version: 5, zero-rtt-handshake: false}]", "inbounds[0].zero-rtt-handshake"},
+		{"inbounds: [{type: tuic, zero-rtt-handshake: false}]", "inbounds[0].zero-rtt-handshake"},
 		{"inbounds: [{type: hysteria2, alpn: [h3]}]", "inbounds[0].alpn"},
 		{"inbounds: [{type: vmess, certificate: '', private-key: ''}]", "inbounds[0].certificate"},
 		{"inbounds: [{type: hysteria2, bandwidth: {upload: 50}}]", "inbounds[0].bandwidth.upload"},
@@ -111,7 +111,7 @@ func TestListenerOptions(t *testing.T) {
     port: 8388
     cipher: 2022-blake3-aes-128-gcm
     server-key-file: server
-    users: [{name: alice, key-file: user}]
+    users: [{name: alice, password-file: user}]
   - name: trojan
     type: trojan
     listen: 127.0.0.1
@@ -244,11 +244,11 @@ func TestInvalidInboundCredentials(t *testing.T) {
 		"type: vmess, id: 0, uuid: secret",
 		"type: naive",
 		"type: mieru",
-		"type: tuic, version: 5, password: secret",
+		"type: tuic, password: secret",
 		"type: vless, uuid: secret, uuid-file: file",
 		"type: trojan, password: secret, users: [{name: alice, password: other}]",
 		"type: snell, version: 6, password: secret",
-		ss + "password: secret, key-file: file",
+		ss + "password: secret, password-file: file",
 		ss + "server-key-file: '', users: [{name: alice, password: secret}]",
 		ss + "password: secret, server-key-file: file, users: [{name: alice, password: other}]",
 		ss + "users: [{name: alice, password: secret}, {name: bob, password: other}]",
@@ -273,7 +273,7 @@ func TestFullConfiguration(t *testing.T) {
 	if p.Mode != "machine" || p.MachineID != 1 || p.Version != 2 || p.Retry.Jitter != 0.2 || p.MaxStale != 6*time.Hour || p.RateScope != "panel-user" || !p.AutoPush || !p.AutoPull || p.TLS == nil || p.TLS.KeyFile != filepath.Join("root", "tls", "privkey.pem") {
 		t.Fatal("incorrect panel defaults or overrides")
 	}
-	if cfg.State.Checkpoint != 5*time.Second || cfg.Log.Level != "info" || cfg.Limits.Buffers.TCP != 96<<20 || !cfg.State.StoreDNS.Enabled || len(cfg.Inbounds) != 17 {
+	if cfg.State.Checkpoint != 5*time.Second || cfg.Log.Level != "info" || cfg.Limits.Buffers.TCP != 96<<20 || !cfg.State.StoreDNS || len(cfg.Inbounds) != 17 {
 		t.Fatal("incorrect global settings")
 	}
 	vless := cfg.Inbounds[0]
@@ -282,7 +282,7 @@ func TestFullConfiguration(t *testing.T) {
 		t.Fatal("incorrect local settings")
 	}
 	h := cfg.Inbounds[3]
-	if h.UpMbps != 100 || h.DownMbps != 500 || h.QUIC.Streams != 128 || h.QUIC.ConnWindow != 10<<20 || h.Obfs != "salamander" || cfg.Inbounds[4].ALPN[0] != "h3" {
+	if h.UpMbps != 100 || h.DownMbps != 500 || h.QUIC.StreamWindow != 4<<20 || h.QUIC.ConnWindow != 10<<20 || h.Obfs != "salamander" || cfg.Inbounds[4].ALPN[0] != "h3" {
 		t.Fatal("incorrect QUIC settings")
 	}
 }

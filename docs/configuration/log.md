@@ -14,10 +14,8 @@ log:
   output: stderr
   rotation:
     max-size: 16MiB
-    interval: 24h
     max-backups: 14
     max-age: 336h
-    compress: true
 ```
 
 ## 字段
@@ -38,15 +36,13 @@ log:
 
 ### rotation
 
-仅对文件输出生效。达到大小或时间条件之一就轮转，单条记录不会拆开。
+仅对文件输出生效。写入下一条日志时，如果文件已使用 24 小时，或本次写入将超过大小上限，Mio 会轮转非空文件。单条记录不会拆开。归档在后台使用 gzip 压缩，超过数量或保存期限时清理。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `max-size` | `16MiB` | 单文件大小阈值，必须大于零 |
-| `interval` | `24h` | 轮转周期，至少 `1s` |
 | `max-backups` | `14` | 最多保留的归档数量，1 到 10000 |
 | `max-age` | `336h` | 最长保留时间，至少 `1s` |
-| `compress` | `true` | 在后台使用 gzip 压缩归档 |
 
 ### level
 

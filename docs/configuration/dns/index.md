@@ -21,7 +21,6 @@ dns:
     network: [udp, tcp]
   cache:
     enabled: true
-    max-entries: 65536
     max-memory: 64MiB
     negative-ttl-max: 30s
 ```
@@ -86,7 +85,7 @@ Mio 自动管理每个上游的冷却状态，无需配置。上游连续失败 
 | `listen` | `127.0.0.1:5354` | IP 和端口写在同一字符串内。IPv6 示例为 `"[::1]:5354"` |
 | `network` | `[udp, tcp]` | 非空列表，取值不能重复 |
 
-独立查询只使用本地路由。查询时有域名和来源 IP，没有代理用户、入站或目标端口。域名被明确拒绝时，Mio 在访问缓存或上游前返回 `NXDOMAIN`。收到响应后还会复核查询域名及答案中的 A、AAAA 和 CNAME 目标。任一目标被拒绝时，整条响应返回 `NXDOMAIN`。
+独立监听的 TCP 和 UDP 共用 128 个并发查询名额，名额用尽时返回 `SERVFAIL`。独立查询只使用本地路由。查询时有域名和来源 IP，没有代理用户、入站或目标端口。域名被明确拒绝时，Mio 在访问缓存或上游前返回 `NXDOMAIN`。收到响应后还会复核查询域名及答案中的 A、AAAA 和 CNAME 目标。任一目标被拒绝时，整条响应返回 `NXDOMAIN`。
 
 ### cache
 

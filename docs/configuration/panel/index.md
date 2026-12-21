@@ -16,9 +16,7 @@
 ```yaml
 panels:
   - name: main
-    type: xboard
     api:
-      version: 2
       url: https://panel.example.com
       token-file: secrets/xboard-machine
     machine-id: 1
@@ -33,9 +31,7 @@ panels:
 ```yaml
 panels:
   - name: main
-    type: xboard
     api:
-      version: 2
       url: https://panel.example.com
       token-file: secrets/xboard-server
     nodes:
@@ -56,10 +52,6 @@ panels:
 
 **必填。** 唯一面板名称。最长 128 字节，不能包含 `/`、`:` 或空字符。与本地入站及指定节点共用名称空间。
 
-### type
-
-**必填。** 固定为 `xboard`。
-
 ### enabled
 
 默认 `true`。设为 `false` 可停用整个面板条目。
@@ -68,7 +60,7 @@ panels:
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `version` | 是 | `1` 或 `2`。V1 只支持指定节点和轮询 |
+| `version` | 否 | 默认 `2`。接入 V1 时填 `1`，仅支持指定节点和轮询 |
 | `variant` | 否 | 仅 V1 使用，默认 `uniproxy`。`tidalab` 仅适用于 Trojan、Shadowsocks |
 | `url` | 是 | 面板根地址，Mio 自动拼接 API 路径。不能带用户信息、查询串或片段。仅回环 IP 允许 HTTP，其余使用 HTTPS |
 | `token` | 二选一 | 单行令牌，最长 4096 字节，不能有首尾空白，建议加引号 |

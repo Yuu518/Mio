@@ -83,7 +83,7 @@ dns:
 		}
 	}
 	query("true", 1)
-	query("{enabled: true, flush-interval: 1m, max-pending-bytes: 64KiB}", 1)
+	query("true", 1)
 	query("false", 2)
 }
 

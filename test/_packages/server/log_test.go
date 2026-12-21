@@ -101,7 +101,7 @@ func TestConnectionLog(t *testing.T) {
 			in := cfg.Inbounds[0]
 			server, err := os.ReadFile(in.ServerKeyFile)
 			check(t, err)
-			user, err := os.ReadFile(in.Users[0].Key)
+			user, err := os.ReadFile(in.Users[0].Password)
 			check(t, err)
 			raw, err := net.Dial("udp", s.ports[loopback].Conn.LocalAddr().String())
 			check(t, err)

@@ -157,8 +157,7 @@ func (r *Resolver) query(ctx context.Context, q *transport.Message, emit func([]
 		if stale {
 			cache = "stale"
 		}
-		cfg := r.cfg.Cache.Prefetch
-		if stale || cfg.Enabled && v.reply.Positive() && v.expires.Sub(now) <= time.Duration(float64(v.expires.Sub(v.at))*cfg.Ratio) {
+		if stale || r.cfg.Cache.Prefetch && v.reply.Positive() && v.expires.Sub(now) <= v.expires.Sub(v.at)/10 {
 			r.refresh(key, v, stale, now)
 		}
 		r.mu.Unlock()
@@ -251,16 +250,16 @@ func (r *Resolver) refresh(key transport.Question, v *record, stale bool, now ti
 	if r.flights[key] != nil || now.Before(v.retry) {
 		return
 	}
-	slots, retry := r.prefetch, r.cfg.Cache.Prefetch.Retry
+	slots := r.prefetch
 	if stale {
-		slots, retry = r.stale, r.cfg.Cache.Optimistic.Retry
+		slots = r.stale
 	}
 	select {
 	case slots <- struct{}{}:
-		v.retry = now.Add(retry)
+		v.retry = now.Add(30 * time.Second)
 		delay := time.Duration(0)
 		if !stale {
-			if jitter := min(r.cfg.Cache.Prefetch.Jitter, v.expires.Sub(now)/2); jitter > 0 {
+			if jitter := min(2*time.Second, v.expires.Sub(now)/2); jitter > 0 {
 				delay = rand.N(jitter)
 			}
 		}

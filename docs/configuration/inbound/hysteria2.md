@@ -37,11 +37,11 @@ inbounds:
 
 ### obfs
 
-省略或设置 `type: none` 时关闭混淆。`type: salamander` 要求同时指定 `password-file`，文件中写入至少 4 字节的单行混淆密码。客户端也需要同样的混淆设置。
+省略 `obfs` 时关闭混淆。设置 `obfs.password-file` 即启用 Salamander，文件中写入至少 4 字节的单行混淆密码。客户端也需要同样的混淆设置。
 
 ### transport
 
-可省略。调整并发流数、空闲时间或接收窗口时使用 [QUIC 字段](../shared/transport.md#quic)。
+可省略。调整接收窗口时使用 [QUIC 字段](../shared/transport.md#quic)。
 
 ## 固定带宽与 Salamander
 
@@ -58,7 +58,6 @@ inbounds:
       upload: 100Mbps
       download: 500Mbps
     obfs:
-      type: salamander
       password-file: secrets/hysteria2-obfs
 ```
 

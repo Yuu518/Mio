@@ -19,18 +19,12 @@ dns:
   query-timeout: 3s
   cache:
     enabled: true
-    max-entries: 65536
     max-memory: 64MiB
     negative-ttl-max: 30s
-    prefetch:
-      enabled: false
-      remaining-ttl-ratio: 0.1
-      jitter: 2s
-      retry-interval: 30s
+    prefetch: false
     optimistic:
       enabled: false
       max-stale: 5m
-      retry-interval: 30s
 route:
   multi-dns-dial: false
   rules:

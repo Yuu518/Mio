@@ -144,7 +144,7 @@ func TestServicePaths(t *testing.T) {
 	path := filepath.Join(dir, "config.yaml")
 	write := func(cache string) {
 		t.Helper()
-		data := "state: {path: '" + cache + "'}\npanels: [{type: xboard, name: main, api: {version: 2, token-file: secrets/key, url: https://example.org}, machine-id: 1, permissions: {ports: [9443], protocols: [snell]}}]\n"
+		data := "state: {path: '" + cache + "'}\npanels: [{name: main, api: {version: 2, token-file: secrets/key, url: https://example.org}, machine-id: 1, permissions: {ports: [9443], protocols: [snell]}}]\n"
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}

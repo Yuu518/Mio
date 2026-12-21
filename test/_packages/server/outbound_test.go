@@ -22,7 +22,7 @@ import (
 func TestShadowsocksInitialPayload(t *testing.T) {
 	cfg, _ := fixture(t, "ss128")
 	in := cfg.Inbounds[0]
-	user, err := os.ReadFile(in.Users[0].Key)
+	user, err := os.ReadFile(in.Users[0].Password)
 	check(t, err)
 	server, err := os.ReadFile(in.ServerKeyFile)
 	check(t, err)
@@ -150,7 +150,7 @@ func TestProxyOutbounds(t *testing.T) {
 			case "shadowsocks":
 				cfg, _ = fixture(t, "ss128")
 				in = &cfg.Inbounds[0]
-				user, err := os.ReadFile(in.Users[0].Key)
+				user, err := os.ReadFile(in.Users[0].Password)
 				check(t, err)
 				key, err := os.ReadFile(in.ServerKeyFile)
 				check(t, err)

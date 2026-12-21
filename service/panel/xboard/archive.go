@@ -23,6 +23,7 @@ type Archive struct {
 	aead           cipher.AEAD
 	key            [32]byte
 	aad            [32]byte
+	previous       [][32]byte
 	token          [32]byte
 	integrity      []byte
 	tracked        bool
@@ -113,13 +114,34 @@ func (c *Client) newArchive(db *kv.DB, token string) (*Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy, err := json.Marshal(c.Panel)
-	if err != nil {
-		return nil, err
-	}
 	integrity, err := hkdf.Key(sha256.New, key, []byte(c.prefix), "Mio XBoard user integrity v2", 32)
 	if err != nil {
 		return nil, err
 	}
-	return &Archive{pins: &c.pins, receipts: &c.receipts, integrity: integrity, tracked: c.Panel.MaxStale > 0, db: db, aead: aead, key: sha256.Sum256([]byte(c.prefix)), aad: sha256.Sum256(append(policy, token...)), token: sha256.Sum256([]byte(token))}, nil
+	a := &Archive{pins: &c.pins, receipts: &c.receipts, integrity: integrity, tracked: c.Panel.MaxStale > 0, db: db, aead: aead, key: sha256.Sum256([]byte(c.prefix)), token: sha256.Sum256([]byte(token))}
+	policies := []option.Panel{c.Panel}
+	if c.Panel.Sync == "auto" {
+		p := c.Panel
+		p.Sync = "notify"
+		policies = append(policies, p)
+	}
+	if c.Panel.Retry.Jitter == 0.2 {
+		for _, p := range policies {
+			p.Retry.Jitter = 0
+			policies = append(policies, p)
+		}
+	}
+	for i, p := range policies {
+		policy, err := json.Marshal(p)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(append(policy, token...))
+		if i == 0 {
+			a.aad = sum
+		} else {
+			a.previous = append(a.previous, sum)
+		}
+	}
+	return a, nil
 }

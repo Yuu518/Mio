@@ -43,7 +43,7 @@ func TestBitTorrentInitialPayload(t *testing.T) {
 			switch kind {
 			case "aes-128-gcm":
 				in.Method, in.ServerKeyFile = kind, ""
-				check(t, os.WriteFile(u.Key, []byte(password), 0600))
+				check(t, os.WriteFile(u.Password, []byte(password), 0600))
 			case "trojan":
 				in.Protocol = kind
 				u.Password, u.UUID = u.UUID, ""
@@ -54,7 +54,7 @@ func TestBitTorrentInitialPayload(t *testing.T) {
 			default:
 				server, err := os.ReadFile(in.ServerKeyFile)
 				check(t, err)
-				user, err := os.ReadFile(u.Key)
+				user, err := os.ReadFile(u.Password)
 				check(t, err)
 				password = string(server) + ":" + string(user)
 			}
@@ -216,7 +216,7 @@ func TestBitTorrentSplitFrame(t *testing.T) {
 				in.Mode = "unshaped"
 			case "aes-128-gcm":
 				in.Method, in.ServerKeyFile = kind, ""
-				check(t, os.WriteFile(u.Key, []byte(testPSK), 0600))
+				check(t, os.WriteFile(u.Password, []byte(testPSK), 0600))
 			case "vmess":
 				in.Protocol = kind
 			case "naive":
@@ -261,7 +261,7 @@ func TestBitTorrentSplitFrame(t *testing.T) {
 			case "ss128", "ss256":
 				server, e := os.ReadFile(in.ServerKeyFile)
 				check(t, e)
-				user, e := os.ReadFile(u.Key)
+				user, e := os.ReadFile(u.Password)
 				check(t, e)
 				c, err = testclient.Dial(wire, dst, kind, string(server)+":"+string(user), in.Method)
 			case "vless":

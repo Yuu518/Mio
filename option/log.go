@@ -18,10 +18,10 @@ type Log struct {
 
 type Rotation struct {
 	MaxSize    Size          `yaml:"max-size"`
-	Interval   time.Duration `yaml:"interval"`
+	Interval   time.Duration `yaml:"-"`
 	MaxBackups int           `yaml:"max-backups"`
 	MaxAge     time.Duration `yaml:"max-age"`
-	Compress   bool          `yaml:"compress"`
+	Compress   bool          `yaml:"-"`
 }
 
 func defaultLog() Log {
@@ -77,8 +77,8 @@ func (l *Log) validate(dir, state string) error {
 		return errors.New("log.output must be stdout, stderr or a file path")
 	}
 	r := l.Rotation
-	if r.MaxSize <= 0 || r.Interval < time.Second || r.MaxAge < time.Second || r.MaxBackups < 1 || r.MaxBackups > 10000 {
-		return errors.New("log.rotation requires positive max-size, interval and max-age of at least 1s, and 1..10000 max-backups")
+	if r.MaxSize <= 0 || r.MaxAge < time.Second || r.MaxBackups < 1 || r.MaxBackups > 10000 {
+		return errors.New("log.rotation requires positive max-size, max-age of at least 1s, and 1..10000 max-backups")
 	}
 	if l.File() {
 		if !filepath.IsAbs(l.Output) {

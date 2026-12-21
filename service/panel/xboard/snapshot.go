@@ -251,6 +251,7 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 	versions := map[int64]stamp{}
 	items := map[int64]Saved{}
 	legacy := false
+	reader := *a
 	var modern, acknowledged []int64
 	err := a.db.View(func(tx *kv.Tx) error {
 		b := tx.Bucket(archiveBucket)
@@ -261,7 +262,14 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 		if data == nil {
 			return nil
 		}
-		raw, err := a.aead.Open(nil, nil, data, a.aad[:])
+		raw, err := a.aead.Open(nil, nil, data, reader.aad[:])
+		for _, previous := range a.previous {
+			if err == nil {
+				break
+			}
+			reader.aad = previous
+			raw, err = a.aead.Open(nil, nil, data, reader.aad[:])
+		}
 		if err != nil {
 			return err
 		}
@@ -292,7 +300,7 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 				versions[id] = stamp{expired: true}
 				continue
 			}
-			if err := a.readRows(b, id, node); err != nil {
+			if err := reader.readRows(b, id, node); err != nil {
 				return err
 			}
 			versions[id] = stamp{users: s.users, recent: s.recent, removed: s.removed, digest: node.Digest, updated: node.Updated}
@@ -317,6 +325,9 @@ func (a *Archive) Load(maxAge time.Duration) (map[int64]Saved, error) {
 	if legacy {
 		a.versions = nil
 		return nil, a.Save(nil)
+	}
+	if reader.aad != a.aad {
+		a.index, a.versions = [32]byte{}, nil
 	}
 	return items, nil
 }

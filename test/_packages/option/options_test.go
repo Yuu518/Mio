@@ -2,6 +2,7 @@ package option
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,11 +25,10 @@ func TestWorkingDirectoryPaths(t *testing.T) {
     listen: '127.0.0.1'
     port: 38697
     cipher: aes-128-gcm
-    users: [{name: alice, key-file: secrets/user}]
+    users: [{name: alice, password-file: secrets/user}]
     plugin: {name: demo, path: plugin}
 panels:
   - name: panel
-    type: xboard
     api: {version: 2, token-file: secrets/token, url: https://example.org}
     machine-id: 1
     permissions:
@@ -49,7 +49,7 @@ route:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.State.Path != filepath.Join(dir, "state.db") || c.Inbounds[0].Users[0].Key != filepath.Join(dir, "secrets", "user") ||
+	if c.State.Path != filepath.Join(dir, "state.db") || c.Inbounds[0].Users[0].Password != filepath.Join(dir, "secrets", "user") ||
 		c.Panels[0].TokenFile != filepath.Join(dir, "secrets", "token") || c.Route.Sets[0].Path != filepath.Join(dir, "rules", "list") ||
 		c.Inbounds[0].Plugin.Path != plugin || c.Panels[0].Plugins["demo"].Path != plugin {
 		t.Fatal("working directory was not applied to all relative paths")
@@ -63,14 +63,14 @@ route:
 func TestStrictDefaults(t *testing.T) {
 	const sample = "inbounds: [{name: a, listen: '127.0.0.1', port: 1, type: snell, version: 6, auth: single-psk, users: [{name: alice, psk-file: test}]}]\n"
 	c, err := Decode([]byte(sample), ".")
-	if err != nil || c.Route.Strategy != "" || !c.Route.Concurrent || c.Route.BlockBitTorrent || c.Route.Final != "direct" || c.Route.DialTimeout != 5*time.Second || c.State.StoreDNS.Enabled || c.DNS.Cache.Optimistic.Enabled || c.DNS.Cache.Prefetch.Enabled {
+	if err != nil || c.Route.Strategy != "" || !c.Route.Concurrent || c.Route.BlockBitTorrent || c.Route.Final != "direct" || c.Route.DialTimeout != 5*time.Second || c.State.StoreDNS || c.DNS.Cache.Optimistic.Enabled || c.DNS.Cache.Prefetch {
 		t.Fatal(c, err)
 	}
 	c, err = Decode([]byte(sample+"route: {concurrent-dial: false, block-bittorrent: true}"), ".")
 	if err != nil || c.Route.Concurrent || !c.Route.BlockBitTorrent {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{"reload: true", "dns: {cache: {prefetch: {enabled: true}}}", "dns: {cache: {optimistic: {max-stale: 0s}}}", "dns: {cache: {prefetch: {remaining-ttl-ratio: .nan}}}", "egress: {concurrent_dial: true}", "limits: {max-connections: -1}", "version: 1", "---\nversion: 2", "timeouts: {connect: 0s}", "panels: [{}]"} {
+	for _, suffix := range []string{"reload: true", "dns: {cache: {prefetch: true}}", "dns: {cache: {optimistic: {max-stale: 0s}}}", "dns: {cache: {optimistic: {retry-interval: 30s}}}", "egress: {concurrent_dial: true}", "limits: {max-connections: -1}", "version: 1", "---\nversion: 2", "timeouts: {connect: 0s}", "panels: [{}]"} {
 		if _, err := Decode([]byte(sample+suffix), "."); err == nil {
 			t.Errorf("accepted %s", suffix)
 		}
@@ -94,28 +94,17 @@ func TestRouteStrategy(t *testing.T) {
 
 func TestStoreDNS(t *testing.T) {
 	const sample = "dns: {listener: {enabled: true}, servers: ['udp://127.0.0.1:53']}\n"
-	for _, item := range []struct {
-		input   string
-		enabled bool
-		flush   time.Duration
-		pending Size
-	}{
-		{"", false, 5 * time.Second, 8 << 20},
-		{"false", false, 5 * time.Second, 8 << 20},
-		{"true", true, 5 * time.Second, 8 << 20},
-		{"{enabled: true, flush-interval: 50ms}", true, 50 * time.Millisecond, 8 << 20},
-		{"{max-pending-bytes: 64KiB}", false, 5 * time.Second, 64 << 10},
-	} {
+	for _, input := range []string{"", "false", "true"} {
 		raw := sample
-		if item.input != "" {
-			raw += "state: {store-dns: " + item.input + "}"
+		if input != "" {
+			raw += "state: {store-dns: " + input + "}"
 		}
 		c, err := Decode([]byte(raw), ".")
-		if err != nil || c.State.StoreDNS != (DNSStore{Enabled: item.enabled, Flush: item.flush, Pending: item.pending}) || !c.DNS.Cache.Enabled {
-			t.Errorf("%q: %+v %v", item.input, c.State, err)
+		if err != nil || c.State.StoreDNS != (input == "true") || !c.DNS.Cache.Enabled {
+			t.Errorf("%q: %+v %v", input, c.State, err)
 		}
 	}
-	for _, input := range []string{"invalid", "1", "{enable: true}", "{flush-interval: 0s}", "{flush-interval: 25h}", "{max-pending-bytes: 0KiB}", "{max-pending-bytes: 2GiB}"} {
+	for _, input := range []string{"invalid", "1", "{enabled: true}", "{flush-interval: 5s}", "{max-pending-bytes: 8MiB}"} {
 		if _, err := Decode([]byte(sample+"state: {store-dns: "+input+"}"), "."); err == nil {
 			t.Errorf("accepted store-dns: %s", input)
 		}
@@ -167,7 +156,6 @@ func TestOptionalPermissions(t *testing.T) {
 func TestPanelTokenSources(t *testing.T) {
 	const panel = `panels:
   - name: ss
-    type: xboard
     nodes: [{id: 1, protocol: shadowsocks}]
     api:
       version: 2
@@ -175,7 +163,6 @@ func TestPanelTokenSources(t *testing.T) {
 `
 	const shared = `      token: &xboard-token 'test:#shared'
   - name: trojan
-    type: xboard
     nodes: [{id: 8, protocol: trojan}]
     api:
       version: 2
@@ -205,7 +192,7 @@ func TestDNSOptions(t *testing.T) {
 	const base = "dns:\n  servers: [udp://127.0.0.1]\n  listener: {enabled: true}\n"
 	for _, suffix := range []string{
 		"  upstream: {strategy: parallel}",
-		"  cache: {max-entries: -1}",
+		"  cache: {max-entries: 65536}",
 		"  cache: {prefetch: {enabled: true, domains: [www.example.org]}}",
 	} {
 		if _, err := Decode([]byte(base+suffix), t.TempDir()); err == nil {
@@ -216,8 +203,8 @@ func TestDNSOptions(t *testing.T) {
 	if err != nil || cfg.DNS.Cache.MaxEntries != 65536 || cfg.DNS.Cache.MaxMemory != 64<<20 || cfg.Route.MultiDNSDial {
 		t.Fatal("unexpected defaults", err)
 	}
-	cfg, err = Decode([]byte(base+"  cache: {max-entries: 0, max-memory: 0MiB}\nroute: {multi-dns-dial: true}"), t.TempDir())
-	if err != nil || cfg.DNS.Cache.MaxEntries != 0 || cfg.DNS.Cache.MaxMemory != 0 || !cfg.Route.MultiDNSDial {
+	cfg, err = Decode([]byte(base+"  cache: {max-memory: 0MiB}\nroute: {multi-dns-dial: true}"), t.TempDir())
+	if err != nil || cfg.DNS.Cache.MaxEntries != 65536 || cfg.DNS.Cache.MaxMemory != 0 || !cfg.Route.MultiDNSDial {
 		t.Fatal("invalid settings", err)
 	}
 }
@@ -254,6 +241,128 @@ func TestDNSServerResolvers(t *testing.T) {
 	} {
 		if _, err := Decode([]byte(base+"    - "+entry+"\n"), t.TempDir()); err == nil || !strings.Contains(err.Error(), "dns.servers[0]") {
 			t.Errorf("%s: %v", entry, err)
+		}
+	}
+}
+
+func TestSimplifiedOptions(t *testing.T) {
+	const config = `state: {store-dns: true}
+dns:
+  servers: [udp://127.0.0.1:53]
+  cache: {prefetch: true, optimistic: {enabled: true, max-stale: 1m}}
+panels:
+  - name: machine
+    api: {url: https://example.org, token: test}
+    machine-id: 1
+    sync: {mode: auto}
+  - name: legacy
+    api: {version: 1, url: https://example.org, token: test}
+    nodes: [{id: 1, protocol: trojan}]
+outbounds:
+  - name: local
+    bind-address: 127.0.0.1
+inbounds:
+  - {name: hy, type: hysteria2, listen: "::", port: 443, password: test, obfs: {password-file: obfs}}
+  - {name: tu, type: tuic, listen: "::", port: 444, uuid: test, password: test, transport: {max-stream-receive-window: 2MiB, max-connection-receive-window: 8MiB}}
+`
+	c, err := Decode([]byte(config), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.State.StoreDNS || !c.DNS.Cache.Prefetch || c.DNS.Cache.Optimistic.MaxStale != time.Minute {
+		t.Fatal("incorrect cache options")
+	}
+	p := c.Panels[0]
+	if p.Type != "xboard" || p.Version != 2 || p.Retry != (PanelRetry{2 * time.Second, 2 * time.Minute, 0.2}) || c.Panels[1].Version != 1 || c.Outbounds[0].Type != "direct" {
+		t.Fatal("incorrect panel or outbound defaults")
+	}
+	h, u := c.Inbounds[0], c.Inbounds[1]
+	if h.Transport != "quic" || h.Obfs != "salamander" || h.ObfsPassword != filepath.Join("root", "obfs") || u.Version != 5 || u.Transport != "quic" || u.QUIC.StreamWindow != 2<<20 || u.QUIC.ConnWindow != 8<<20 {
+		t.Fatal("incorrect QUIC defaults")
+	}
+}
+
+func TestRemovedOptions(t *testing.T) {
+	const panel = "panels: [{name: main, api: {url: https://example.org, token: test}, machine-id: 1, "
+	const inbound = "inbounds: [{name: local, listen: '::', port: 443, "
+	for _, tc := range []struct{ raw, field string }{
+		{"limits: {max-handshakes: 128}", "limits.max-handshakes"},
+		{"limits: {buffers: {tcp-relay: 96MiB}}", "limits.buffers"},
+		{"timeouts: {half-close: 30s}", "timeouts.half-close"},
+		{"timeouts: {shutdown: 15s}", "timeouts.shutdown"},
+		{"dns: {cache: {max-entries: 65536}}", "dns.cache.max-entries"},
+		{inbound + "type: tuic, transport: {max-streams: 128}}]", "inbounds[0].transport.max-streams"},
+		{inbound + "type: hysteria2, transport: {max-idle-timeout: 30s}}]", "inbounds[0].transport.max-idle-timeout"},
+		{"state: {traffic-checkpoint-interval: 5s}", "state.traffic-checkpoint-interval"},
+		{"dns: {cache: {prefetch: {enabled: true}}}", "dns.cache.prefetch"},
+		{"dns: {cache: {optimistic: {retry-interval: 30s}}}", "dns.cache.optimistic.retry-interval"},
+		{"outbounds: [{type: direct}]", "outbounds[0].type"},
+		{panel + "type: xboard}]", "panels[0].type"},
+		{panel + "sync: {mode: notify}}]", "panels[0].sync.mode"},
+		{panel + "sync: {reconnect: {initial-delay: 2s}}}]", "panels[0].sync.reconnect"},
+		{panel + "permissions: {plugins: {demo: {name: demo}}}}]", "panels[0].permissions.plugins.demo.name"},
+		{strings.Replace(panel, "api: {", "api: {version: 0, ", 1) + "}]", "panels[0].api.version"},
+		{inbound + "type: hysteria2, transport: {type: ''}}]", "inbounds[0].transport.type"},
+		{inbound + "type: hysteria2, obfs: {type: '', password-file: obfs}}]", "inbounds[0].obfs.type"},
+		{inbound + "type: tuic, version: 5}]", "inbounds[0].version"},
+		{inbound + "type: tuic, transport: {type: quic}}]", "inbounds[0].transport.type"},
+		{inbound + "type: hysteria2, obfs: {type: salamander, password-file: obfs}}]", "inbounds[0].obfs.type"},
+		{inbound + "type: hysteria2, obfs: {}}]", "inbounds[0].obfs.password-file"},
+		{inbound + "type: vless, multiplex: {protocol: smux}}]", "inbounds[0].multiplex.protocol"},
+		{inbound + "type: shadowsocks, key-file: key}]", "inbounds[0].key-file"},
+	} {
+		if _, err := Decode([]byte(tc.raw), "."); err == nil || !strings.Contains(err.Error(), tc.field) {
+			t.Errorf("%s: %v", tc.field, err)
+		}
+	}
+}
+
+func TestResourceBudgets(t *testing.T) {
+	for _, tc := range []struct {
+		connections, streams, udp, handshakes int
+		tcp, idle, queue                      Size
+	}{
+		{1, 1, 1, 32, 4 << 20, 2 << 20, 2 << 20},
+		{256, 128, 128, 32, 32 << 20, (32 << 20) / 6, 2 << 20},
+		{500, 512, 256, 32, 40 << 20, (40 << 20) / 6, 2 << 20},
+		{513, 513, 257, 48, 44 << 20, (44 << 20) / 6, 3 << 20},
+		{1000, 2000, 1000, 64, 64 << 20, (64 << 20) / 6, 8 << 20},
+		{2000, 4000, 2000, 128, 96 << 20, 16 << 20, 16 << 20},
+		{8000, 8000, 8000, 512, 188 << 20, (188 << 20) / 6, 63 << 20},
+		{1000000, 1000000, 1000000, 512, 16 << 30, 64 << 20, 128 << 20},
+	} {
+		raw := fmt.Sprintf("limits: {max-connections: %d, max-streams: %d, max-udp-sessions: %d, max-users-per-node: 75000}", tc.connections, tc.streams, tc.udp)
+		c, err := Decode([]byte(logBase+raw), ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := c.Limits
+		if l.Handshakes != tc.handshakes || l.Buffers.TCP != tc.tcp || l.Buffers.Idle != tc.idle || l.Buffers.Queue != tc.queue || l.Users != 75000 || l.Buffers.TCP < Size(tc.streams)*(16<<10) {
+			t.Errorf("%s: %+v", raw, l)
+		}
+	}
+	c, err := Decode([]byte(logBase), ".")
+	if err != nil || c.Limits.Handshakes != 128 || c.Limits.Buffers.TCP != 96<<20 || c.Limits.Buffers.Idle != 16<<20 || c.Limits.Buffers.Queue != 16<<20 || c.Timeouts.HalfClose != 30*time.Second || c.Timeouts.Shutdown != 15*time.Second {
+		t.Fatal(c.Limits, c.Timeouts, err)
+	}
+	for _, raw := range []string{"max-streams: 0", "max-streams: 1000001", "max-udp-sessions: -1", "max-connections: 1000001"} {
+		if _, err = Decode([]byte(logBase+"limits: {"+raw+"}"), "."); err == nil {
+			t.Error("accepted", raw)
+		}
+	}
+}
+
+func TestDNSBudget(t *testing.T) {
+	for _, tc := range []struct {
+		budget  string
+		entries int
+	}{
+		{"1KiB", 1}, {"8MiB", 8192}, {"128MiB", 131072}, {"1GiB", 1048576}, {"0MiB", 65536},
+	} {
+		raw := "dns: {listener: {enabled: true}, servers: [udp://127.0.0.1], cache: {max-memory: " + tc.budget + "}}"
+		c, err := Decode([]byte(raw), ".")
+		if err != nil || c.DNS.Cache.MaxEntries != tc.entries {
+			t.Errorf("%s: %d %v", tc.budget, c.DNS.Cache.MaxEntries, err)
 		}
 	}
 }

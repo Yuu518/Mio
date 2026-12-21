@@ -5,25 +5,17 @@ log:
   output: data/mio.log
   rotation:
     max-size: 16MiB
-    interval: 24h
     max-backups: 14
     max-age: 336h
-    compress: true
 
 state:
   path: data/state.db
-  traffic-checkpoint-interval: 5s
-  store-dns:
-    enabled: true
-    flush-interval: 5s
-    max-pending-bytes: 8MiB
+  store-dns: true
 
 panels:
   - name: main
-    type: xboard
     enabled: true
     api:
-      version: 2
       url: https://panel.example.com
       token-file: secrets/xboard-machine
       timeout: 10s
@@ -31,10 +23,6 @@ panels:
     sync:
       mode: auto
       max-stale: 6h
-      reconnect:
-        initial-delay: 2s
-        max-delay: 2m
-        jitter-ratio: 0.2
     report:
       traffic: true
       online-users: true
@@ -54,10 +42,8 @@ panels:
       key-file: tls/privkey.pem
 
   - name: selected-nodes
-    type: xboard
     enabled: false
     api:
-      version: 2
       url: https://panel.example.com
       token-file: secrets/xboard-server
       timeout: 10s
@@ -100,7 +86,6 @@ panels:
       enforce-device-limit: true
 
   - name: uniproxy
-    type: xboard
     enabled: false
     api:
       version: 1
@@ -128,7 +113,6 @@ inbounds:
     private-key: tls/privkey.pem
     multiplex:
       enabled: true
-      protocol: smux
       padding: true
       brutal:
         enabled: false
@@ -169,7 +153,7 @@ inbounds:
     server-key-file: secrets/ss2022-server
     users:
       - name: alice
-        key-file: secrets/ss2022-1201
+        password-file: secrets/ss2022-1201
 
   - name: local-hysteria2
     type: hysteria2
@@ -180,15 +164,11 @@ inbounds:
       upload: 100Mbps
       download: 500Mbps
     transport:
-      type: quic
-      max-streams: 128
-      max-idle-timeout: 30s
       max-stream-receive-window: 4MiB
       max-connection-receive-window: 10MiB
     certificate: tls/fullchain.pem
     private-key: tls/privkey.pem
     obfs:
-      type: salamander
       password-file: secrets/hysteria2-obfs
     users:
       - name: alice
@@ -201,14 +181,9 @@ inbounds:
     enabled: false
     listen: "127.0.0.1"
     port: 9447
-    version: 5
     heartbeat: 10s
     auth-timeout: 3s
     congestion-control: bbr
-    transport:
-      type: quic
-      max-streams: 128
-      max-idle-timeout: 30s
     certificate: tls/fullchain.pem
     private-key: tls/privkey.pem
     alpn: [h3]
@@ -359,7 +334,7 @@ inbounds:
     listen: "::"
     port: 8388
     cipher: 2022-blake3-aes-128-gcm
-    key-file: secrets/ss2022-single
+    password-file: secrets/ss2022-single
 
 dns:
   listener:
@@ -373,15 +348,10 @@ dns:
   cache:
     enabled: true
     negative-ttl-max: 30s
-    prefetch:
-      enabled: false
-      remaining-ttl-ratio: 0.1
-      jitter: 2s
-      retry-interval: 30s
+    prefetch: false
     optimistic:
       enabled: false
       max-stale: 5m
-      retry-interval: 30s
 
 route:
   strategy: prefer-ipv4
@@ -414,24 +384,16 @@ route:
 
 outbounds:
   - name: source-v4
-    type: direct
     bind-address: 192.0.2.10
 
 limits:
-  max-handshakes: 128
   max-connections: 2000
   max-streams: 4000
   max-users-per-node: 50000
   max-udp-sessions: 2000
   max-udp-sessions-per-ip: 128
-  buffers:
-    tcp-relay: 96MiB
-    idle: 16MiB
-    udp-queue: 16MiB
 
 timeouts:
   handshake: 8s
   tcp-idle: 30m
   udp-idle: 2m
-  half-close: 30s
-  shutdown: 15s

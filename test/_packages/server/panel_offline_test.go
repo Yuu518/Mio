@@ -74,7 +74,6 @@ func testOfflineRestart(t *testing.T, credentials string) {
 	}
 	c, err := option.Decode([]byte(fmt.Sprintf(`panels:
   - name: panel
-    type: xboard
     api:
       version: 2
       url: %s

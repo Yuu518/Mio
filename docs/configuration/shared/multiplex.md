@@ -11,7 +11,6 @@
 ```yaml
 multiplex:
   enabled: true
-  protocol: smux
   padding: true
   brutal:
     enabled: false
@@ -25,9 +24,7 @@ multiplex:
 
 启用多路复用，默认 `false`。
 
-### protocol
-
-可选 `smux`、`yamux`、`h2mux`。Mio 校验配置中的名称，服务端根据客户端请求识别实际复用协议。
+服务端根据客户端请求识别 `smux`、`yamux` 或 `h2mux`。无需在入站中指定协议。
 
 ### padding
 

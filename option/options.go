@@ -6,28 +6,16 @@ type Options struct {
 	Log   Log `yaml:"log"`
 	State struct {
 		Path       string        `yaml:"path"`
-		StoreDNS   DNSStore      `yaml:"store-dns"`
-		Checkpoint time.Duration `yaml:"traffic-checkpoint-interval"`
+		StoreDNS   bool          `yaml:"store-dns"`
+		Checkpoint time.Duration `yaml:"-"`
 	} `yaml:"state"`
-	Limits struct {
-		Connections int `yaml:"max-connections"`
-		UDP         int `yaml:"max-udp-sessions"`
-		UDPPerIP    int `yaml:"max-udp-sessions-per-ip"`
-		Handshakes  int `yaml:"max-handshakes"`
-		Streams     int `yaml:"max-streams"`
-		Users       int `yaml:"max-users-per-node"`
-		Buffers     struct {
-			TCP   Size `yaml:"tcp-relay"`
-			Idle  Size `yaml:"idle"`
-			Queue Size `yaml:"udp-queue"`
-		} `yaml:"buffers"`
-	} `yaml:"limits"`
+	Limits   Limits `yaml:"limits"`
 	Timeouts struct {
 		Handshake time.Duration `yaml:"handshake"`
 		Idle      time.Duration `yaml:"tcp-idle"`
 		UDP       time.Duration `yaml:"udp-idle"`
-		HalfClose time.Duration `yaml:"half-close"`
-		Shutdown  time.Duration `yaml:"shutdown"`
+		HalfClose time.Duration `yaml:"-"`
+		Shutdown  time.Duration `yaml:"-"`
 	} `yaml:"timeouts"`
 	DNS   DNS `yaml:"dns"`
 	Route struct {

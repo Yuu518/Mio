@@ -9,7 +9,6 @@ Mio 分别识别面板认证方式、用户凭据格式和流量回执。接入�
 ```yaml
 panels:
   - name: legacy
-    type: xboard
     api:
       version: 1
       variant: uniproxy

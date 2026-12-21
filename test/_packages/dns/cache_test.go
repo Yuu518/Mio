@@ -47,24 +47,21 @@ func settings(t *testing.T, handler func(string, uint16) testdns.Reply) option.D
 	cfg.Cache.Enabled = true
 	cfg.Cache.NegativeTTL = 30 * time.Second
 	cfg.Cache.Optimistic.MaxStale = 5 * time.Minute
-	cfg.Cache.Optimistic.Retry = time.Minute
-	cfg.Cache.Prefetch.Ratio = 0.1
-	cfg.Cache.Prefetch.Retry = time.Minute
 	cfg.Timeout = time.Second
 	return cfg
 }
 
 func openTest(t *testing.T, cfg option.DNS) *Resolver {
 	t.Helper()
-	return openWithStore(t, cfg, nil, option.DNSStore{})
+	return openWithStore(t, cfg, nil, false, 0, 0)
 }
 
-func openWithStore(t *testing.T, cfg option.DNS, db *kv.DB, store option.DNSStore) *Resolver {
+func openWithStore(t *testing.T, cfg option.DNS, db *kv.DB, enabled bool, flush time.Duration, pending int64) *Resolver {
 	t.Helper()
 	r, err := New(cfg)
 	check(t, err)
 	t.Cleanup(func() { check(t, r.Close()) })
-	check(t, r.Start(db, store))
+	check(t, r.start(db, enabled, flush, pending))
 	return r
 }
 
@@ -162,7 +159,7 @@ func TestPrefetchAndOptimistic(t *testing.T) {
 				}
 				return testdns.Reply{Code: testdns.NXDomain, TTL: 45}
 			})
-			cfg.Cache.Prefetch.Enabled = tc.name == "prefetch"
+			cfg.Cache.Prefetch = tc.name == "prefetch"
 			cfg.Cache.Optimistic.Enabled = tc.name != "prefetch"
 			r := openTest(t, cfg)
 			q := transport.Address("host.example", false)
@@ -209,15 +206,14 @@ func TestPersistenceAndDeadline(t *testing.T) {
 	db := testDB(t)
 	var hits atomic.Int32
 	cfg := settings(t, func(string, uint16) testdns.Reply { hits.Add(1); return testdns.Reply{Address: "192.0.2.7", TTL: 60} })
-	store := option.DNSStore{Enabled: true, Flush: time.Hour, Pending: 1 << 20}
-	r := openWithStore(t, cfg, db, store)
+	r := openWithStore(t, cfg, db, true, time.Hour, 1<<20)
 	q := transport.Address("host.example", false)
 	m, err := r.exchange(t.Context(), q)
 	check(t, err)
 	v := r.entry(m, time.Now().Add(-40*time.Second))
 	r.disk.enqueue(q.Key(), v)
 	check(t, r.Close())
-	next := openWithStore(t, cfg, db, store)
+	next := openWithStore(t, cfg, db, true, time.Hour, 1<<20)
 	got, ok := next.cache.Get(q.Key())
 	if !ok || !got.expires.Equal(v.expires) || lookup(t, next, "host.example") != "192.0.2.7" || hits.Load() != 1 {
 		t.Fatal("invalid restore", got, hits.Load())
@@ -225,13 +221,12 @@ func TestPersistenceAndDeadline(t *testing.T) {
 	check(t, next.Close())
 	other := cfg
 	other.Servers = []option.DNSServer{{Address: "udp://127.0.0.1:1"}}
-	changed := openWithStore(t, other, db, store)
+	changed := openWithStore(t, other, db, true, time.Hour, 1<<20)
 	if _, ok = changed.cache.Get(q.Key()); ok {
 		t.Fatal("reused answer from previous server")
 	}
 	check(t, changed.Close())
-	store.Enabled = false
-	disabled := openWithStore(t, cfg, db, store)
+	disabled := openWithStore(t, cfg, db, false, 0, 0)
 	if _, ok = disabled.cache.Get(q.Key()); ok {
 		t.Fatal("restored while disabled")
 	}
@@ -253,8 +248,7 @@ func TestPersistenceAndDeadline(t *testing.T) {
 func TestDatabaseBackpressure(t *testing.T) {
 	db := testDB(t)
 	cfg := settings(t, func(string, uint16) testdns.Reply { return testdns.Reply{Address: "192.0.2.7", TTL: 60} })
-	store := option.DNSStore{Enabled: true, Flush: 5 * time.Millisecond, Pending: 256}
-	r := openWithStore(t, cfg, db, store)
+	r := openWithStore(t, cfg, db, true, 5*time.Millisecond, 256)
 	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
 		done <- db.Update(func(*kv.Tx) error { close(held); <-release; return nil })
@@ -318,8 +312,7 @@ func TestFinalWaiterReleasesQuery(t *testing.T) {
 func TestExpiryIndex(t *testing.T) {
 	db := testDB(t)
 	cfg := settings(t, func(string, uint16) testdns.Reply { return testdns.Reply{Address: "192.0.2.7", TTL: 60} })
-	store := option.DNSStore{Enabled: true, Flush: time.Hour, Pending: 1 << 20}
-	r := openWithStore(t, cfg, db, store)
+	r := openWithStore(t, cfg, db, true, time.Hour, 1<<20)
 	q := transport.Address("host.example", false)
 	_, err := r.exchange(t.Context(), q)
 	check(t, err)
@@ -463,15 +456,13 @@ func TestMemoryBudget(t *testing.T) {
 func TestCapacityAfterRestart(t *testing.T) {
 	cfg := settings(t, func(string, uint16) testdns.Reply { return testdns.Reply{Address: "192.0.2.7", TTL: 60} })
 	db := testDB(t)
-	store := option.DNSStore{Enabled: true, Pending: 1 << 20, Flush: time.Hour}
-	r := openWithStore(t, cfg, db, store)
+	r := openWithStore(t, cfg, db, true, time.Hour, 1<<20)
 	for _, name := range []string{"a", "b", "c", "d"} {
 		lookup(t, r, name)
 	}
 	check(t, r.Close())
 	cfg.Cache.MaxEntries = 1
-	store.Pending = 1
-	r = openWithStore(t, cfg, db, store)
+	r = openWithStore(t, cfg, db, true, time.Hour, 1)
 	r.cache.mu.Lock()
 	n := len(r.cache.items)
 	r.cache.mu.Unlock()

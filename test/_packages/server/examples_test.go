@@ -71,16 +71,15 @@ func TestAllLocalExamples(t *testing.T) {
 			save(in.PSK, testPSK)
 		}
 		for _, u := range in.Users {
-			if u.Key != "" {
-				save(u.Key, base64.StdEncoding.EncodeToString([]byte("abcdef0123456789")))
-			}
 			for _, file := range []string{u.UserKey, u.PSK, u.UUID, u.Username, u.Password} {
 				if file != "" {
 					value := testUUID
 					if u.Name == "bob" {
 						value = "9999d55e-43d7-4017-9a63-8c9a919089c0"
 					}
-					if file != u.UUID {
+					if in.Protocol == "shadowsocks" {
+						value = base64.StdEncoding.EncodeToString([]byte("abcdef0123456789"))
+					} else if file != u.UUID {
 						value = "demo-" + filepath.Base(file)
 					}
 					save(file, value)
@@ -107,7 +106,7 @@ func TestInlineInboundCredentials(t *testing.T) {
 		{"vmess", "uuid: " + uuid, uuid, ""},
 		{"trojan", "password: " + password + tls, password, ""},
 		{"hysteria2", "password: " + password + tls, password, ""},
-		{"tuic", "version: 5, uuid: " + uuid + ", password: " + password + tls, uuid, password},
+		{"tuic", "uuid: " + uuid + ", password: " + password + tls, uuid, password},
 		{"anytls", "password: " + password + tls, password, ""},
 		{"mieru", "username: demo, password: " + password, "demo", password},
 		{"socks", "username: demo, password-file: user", "demo", uuid},

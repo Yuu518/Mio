@@ -89,10 +89,9 @@ func fixture(t testing.TB, kind string) (option.Options, *tls.Config) {
 		save("user", []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, width))))
 		save("server", []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, width))))
 		extra = "type: shadowsocks\n    cipher: 2022-blake3-aes-" + kind[2:] + "-gcm\n    server-key-file: server"
-		key = "key-file"
+		key = "password-file"
 	}
 	cfg, err := option.Decode([]byte(fmt.Sprintf(`timeouts:
-  half-close: 100ms
   handshake: 1s
 inbounds:
   - name: test
@@ -104,6 +103,7 @@ inbounds:
         %s: user
 `, extra, key)), dir)
 	check(t, err)
+	cfg.Timeouts.HalfClose = 100 * time.Millisecond
 	return cfg, tc
 }
 
@@ -122,7 +122,7 @@ func connectTest(t testing.TB, s *Server, kind string, tc *tls.Config, dst netip
 		in := s.cfg.Inbounds[0]
 		serverKey, e := os.ReadFile(in.ServerKeyFile)
 		check(t, e)
-		userKey, e := os.ReadFile(in.Users[0].Key)
+		userKey, e := os.ReadFile(in.Users[0].Password)
 		check(t, e)
 		key, method = string(serverKey)+":"+string(userKey), in.Method
 	}

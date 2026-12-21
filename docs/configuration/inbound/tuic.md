@@ -2,7 +2,7 @@
 
 [配置](../index.md) / [入站](index.md) / `tuic`
 
-`tuic` 使用 QUIC 和 TLS 1.3。入站监听 UDP 端口，固定关闭 0-RTT。
+Mio 使用 TUIC v5，通过 QUIC 和 TLS 1.3 传输。入站监听 UDP 端口，固定关闭 0-RTT。
 
 ## 结构
 
@@ -12,7 +12,6 @@ inbounds:
     type: tuic
     listen: "127.0.0.1"
     port: 9447
-    version: 5
     certificate: tls/fullchain.pem
     private-key: tls/privkey.pem
     uuid-file: secrets/tuic-uuid
@@ -28,10 +27,6 @@ inbounds:
 [监听](../shared/listen.md) · [用户与限速](../shared/user.md) · [TLS](../shared/tls.md) · [QUIC](../shared/transport.md#quic)
 
 ## 字段
-
-### version
-
-**必填。** 仅支持 `5`。
 
 ### uuid 和 password
 

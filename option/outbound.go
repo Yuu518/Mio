@@ -12,6 +12,6 @@ type Proxy struct {
 type Outbound struct {
 	Proxy Proxy      `yaml:"-"`
 	Name  string     `yaml:"name"`
-	Type  string     `yaml:"type"`
+	Type  string     `yaml:"-"`
 	Bind  netip.Addr `yaml:"bind-address"`
 }

@@ -25,11 +25,11 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -mod=readonly -trimpat
 ./dist/mio-linux-amd64 check -c configs/dns.yaml
 ```
 
-配置仅包含 `log`、`state`、`panels`、`inbounds`、`dns`、`route`、`outbounds`、`limits` 和 `timeouts` 九类顶层字段。按需填写，至少要启用一个入站、面板或 DNS 监听。本地入站用 `type` 选择协议，`listen` 和 `port` 分别填写 IP 和端口，协议参数直接放在入站下。面板 API 版本写在 `panels[].api.version`。
+配置仅包含 `log`、`state`、`panels`、`inbounds`、`dns`、`route`、`outbounds`、`limits` 和 `timeouts` 九类顶层字段。按需填写，至少要启用一个入站、面板或 DNS 监听。本地入站用 `type` 选择协议，`listen` 和 `port` 分别填写 IP 和端口，协议参数直接放在入站下。XBoard 默认使用 V2，接入 V1 时填写 `api.version: 1`。升级前请核对[配置迁移表](docs/configuration/index.md#迁移配置)。
 
 `check` 校验 YAML、资源预算、本地认证材料、规则、协议适配器和 DNS 上游语法。不会监听端口、创建状态库或联系面板。启动使用 `mio run -c <配置路径>`。收到 SIGINT 或 SIGTERM 时关闭监听和会话，等待计量写入并关闭数据库。
 
-`timeouts.shutdown` 默认 15 秒。关闭超时会返回错误。进程仍在运行时，后台继续等待会话退出，再完成计量和数据库清理。命令行进程收到关停错误会以非零状态退出，此时最后一批未落盘的数据可能丢失。部署时请为正常关停预留足够时间。
+Mio 最多等待 15 秒完成关停。关闭超时会返回错误。进程仍在运行时，后台继续等待会话退出，再完成计量和数据库清理。命令行进程收到关停错误会以非零状态退出，此时最后一批未落盘的数据可能丢失。部署时请为正常关停预留足够时间。
 
 ### 工作目录
 
@@ -75,8 +75,8 @@ inbounds:
 - `route.block-bittorrent` 默认关闭。开启后拦截 TCP 明文 BT 握手、UDP Tracker 连接请求、常见 uTP 建连包和 DHT 查询，识别范围见 [BitTorrent 拦截](docs/configuration/route/index.md#block-bittorrent)。
 - 修改 YAML 或本地用户凭据后需要重启。Mio 每 2 秒检查运行中使用的 TLS 证书链和配套私钥，验证通过后供新握手使用。[规则集内容](docs/configuration/route/rule-set.md)和 [XBoard 数据](docs/configuration/panel/sync.md)各自独立更新。
 - TCP 转发每个方向从 8 KiB 开始，累计传输 64 KiB 后按预算尝试升级到 64 KiB。写入原生 TCP 连接且没有限速的方向，在此后再传输 512 KiB 且单次读取至少 32 KiB 时，可升级到 128 KiB。写入协议封装连接时最多使用 64 KiB。
-- `limits.buffers.tcp-relay` 限制活动 TCP 缓冲，至少覆盖每条流 16 KiB。TCP 与 UDP 共用 `limits.buffers.idle` 限制闲置缓冲。UDP 回包按缓冲容量占用 `limits.buffers.udp-queue`。协议库、内核缓冲和用户表另占内存。
-- 流量计数器按用户 ID 分为 64 个分区，节点与用户共同标识一份账目。转发时只更新内存计数。`state.traffic-checkpoint-interval` 默认每 5 秒汇总增量，按数据库键排序后每批最多写入 512 条 bbolt 记录。写入失败只恢复未提交的增量，暂缓新流并在后台重试。异常退出可能损失最后一次检查点后的增量。
+- Mio 根据连接数、逻辑流数和 UDP 会话上限[自动计算握手并发和缓冲预算](docs/configuration/limits.md#自动计算的预算)。默认最多同时处理 128 个 TCP 握手，活动 TCP 缓冲、空闲复用池和 UDP 队列预算分别为 96 MiB、16 MiB 和 16 MiB。协议库、内核缓冲和用户表另占内存。
+- 流量计数器按用户 ID 分为 64 个分区，节点与用户共同标识一份账目。转发时只更新内存计数。Mio 每 5 秒汇总增量，按数据库键排序后每批最多写入 512 条 bbolt 记录。写入失败只恢复未提交的增量，暂缓新流并在后台重试。异常退出可能损失最后一次检查点后的增量。
 
 ## 日志
 
@@ -90,17 +90,15 @@ log:
   output: data/mio.log
   rotation:
     max-size: 16MiB
-    interval: 24h
     max-backups: 14
     max-age: 336h
-    compress: true
 ```
 
 - `level` 支持 `off`、`error`、`warn`、`info`、`debug`。`info` 每条 TCP 连接和每个新 UDP 目标记录一次结果。`debug` 增加来源地址、认证、DNS、路由、拨号尝试和关闭统计。`format` 支持 `text` 和 `json`，每行一条。详见[各级日志示例](docs/configuration/log.md#文本日志)。
 - `time-zone` 省略或设为 `local` 时跟随服务器时区。在 `log` 下设置 `time-zone: "+0800"` 可固定使用东八区。发往 journald 的日志由系统记录时间。
 - `output` 支持 `stdout`、`stderr` 或文件路径。文件模式下运行日志写入文件，文件写入故障会限频报告到标准错误。相对路径按 `-D` 工作目录解析，未设置时按 YAML 所在目录解析，`-state-dir` 只影响数据库。首次运行自动创建缺失的子目录。运行账户需要在日志目录中创建、重命名和删除文件的权限。请为每个进程指定独立的文件。
 - 旧配置请删除 `log.access`，保留该字段会导致检查失败。排障时将 `log.level` 调至 `debug`，重现问题后按连接 ID 筛选，再改回日常级别。
-- 达到大小上限或时间间隔时轮转，单条记录不拆分。文件名附加 UTC 时间戳。后台使用 gzip 压缩并按归档时间和数量清理。时间单位使用 `s`、`m` 或 `h`，大小单位使用 `KiB`、`MiB` 或 `GiB`。
+- 写入新记录时，若非空日志文件已使用 24 小时或写入后将超过大小上限，Mio 会先轮转文件。单条记录不拆分。文件名附加 UTC 时间戳。后台使用 gzip 压缩并按归档时间和数量清理。时间单位使用 `s`、`m` 或 `h`，大小单位使用 `KiB`、`MiB` 或 `GiB`。
 - 文件和控制台日志均异步处理。队列最多容纳 2048 条记录，达到四分之三时优先丢弃新调试明细。文件写入缓冲为 64 KiB，每 250 毫秒刷新，正常退出时排空。队列满时丢弃新日志，按原级别统计丢弃数量并以 `warn` 汇总。文件写入失败后会退避重试。异常断电可能损失尚未落盘的日志。
 
 ```text
@@ -110,26 +108,17 @@ log:
 
 ## DNS 缓存
 
-内存缓存使用 `expiringmap` 主动删除到期记录，不按条目数淘汰。可缓存的同名、同类型、同类别查询共享一次并发请求。最后一个等待者离开时取消前台查询。唯一域名数量和 TTL 都会影响内存峰值。
+内存缓存使用 `expiringmap` 主动删除到期记录，并根据 `dns.cache.max-memory` 同时限制条目数和估算内存用量。可缓存的同名、同类型、同类别查询共享一次并发请求。最后一个等待者离开时取消前台查询。唯一域名数量和 TTL 都会影响内存峰值。
 
 [DNS 示例](configs/dns.yaml) 列出了三个可独立启用的选项，默认全部关闭。启用时需要开启内存缓存并指定上游。
 
 | 配置项 | 启用后的行为 |
 | --- | --- |
-| `dns.cache.prefetch` | 命中正答且剩余 TTL 不高于设定比例时尝试后台刷新，默认比例为 10% |
-| `state.store-dns` | 和流量计量、远程规则共用 `state.path`。默认每 5 秒异步批量写入，待写数据预算默认 8 MiB。队列满时跳过本次缓存写入，重启后可能重新解析 |
+| `dns.cache.prefetch` | 设为 `true` 后，命中剩余 TTL 不超过原值 10% 的正答时尝试后台刷新 |
+| `state.store-dns` | 和流量计量、远程规则共用 `state.path`。每 5 秒异步批量写入，待写数据预算为 8 MiB。队列满时跳过本次缓存写入，重启后可能重新解析 |
 | `dns.cache.optimistic` | 合格正答在 TTL 到期后最多额外保留 5 分钟，返回给客户端的旧记录 TTL 为 0，同时后台刷新。负答和带签名或已认证的响应不参与乐观返回 |
 
-在顶层 `state` 下设置 `store-dns: true` 即可开启持久化。省略或写作 `store-dns: false` 时关闭。需要调整写入参数时可将此字段展开，下面的写法与 `store-dns: true` 等效。
-
-```yaml
-state:
-  path: data/state.db
-  store-dns:
-    enabled: true
-    flush-interval: 5s
-    max-pending-bytes: 8MiB
-```
+在顶层 `state` 下设置 `store-dns: true` 即可开启持久化。省略或写作 `store-dns: false` 时关闭。
 
 重启时按原到期时间和当前上游配置恢复。刷新失败不会延长最终截止时间。关闭持久化后再次启动会在后台清理 DNS 数据，面板快照和流量记录不受影响。持久化会在本机记录查询结果，请限制状态库的访问权限。
 
@@ -166,9 +155,7 @@ route:
 ```yaml
 panels:
   - name: main
-    type: xboard
     api:
-      version: 2
       url: https://panel.example.com
       token: "REPLACE_WITH_XBOARD_SERVER_TOKEN"
     sync:

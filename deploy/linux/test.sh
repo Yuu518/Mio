@@ -112,7 +112,7 @@ inbounds:
     port: 15361
     cipher: 2022-blake3-aes-128-gcm
     server-key-file: secrets/server
-    users: [{name: alice, key-file: secrets/user}]
+    users: [{name: alice, password-file: secrets/user}]
   - name: snell
     type: snell
     version: 6

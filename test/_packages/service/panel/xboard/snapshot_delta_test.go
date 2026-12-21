@@ -193,3 +193,44 @@ func BenchmarkSaveOneUser(b *testing.B) {
 		})
 	}
 }
+
+func TestSnapshotSyncMigration(t *testing.T) {
+	c, initial := setupArchive(t)
+	c.Panel.Sync = "notify"
+	c.Panel.Retry = option.PanelRetry{Initial: 2 * time.Second, Max: 2 * time.Minute}
+	open := func() *Archive {
+		t.Helper()
+		a, err := c.Archive(initial.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	old := open()
+	snap := &Snapshot{Member: Member{7, "trojan"}, Inbound: option.Inbound{Protocol: "trojan"}}
+	if err := c.reconcile(snap, nil, []account{{ID: 1, Credential: credential{Password: uid}, Revision: 1}}, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Save(map[int64]Saved{7: {Snapshot: snap, Updated: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	c.Panel.Sync = "auto"
+	c.Panel.Retry.Jitter = 0.2
+	current := open()
+	items, err := current.Load(0)
+	if err != nil || len(items) != 1 || items[7].Snapshot.Len() != 1 {
+		t.Fatal("failed to restore previous policy", err)
+	}
+	if err := current.Save(items); err != nil {
+		t.Fatal(err)
+	}
+	reopened := open()
+	reopened.previous = nil
+	if _, err := reopened.Load(0); err != nil {
+		t.Fatal(err)
+	}
+	c.Panel.Ports = []uint16{4001}
+	if _, err := open().Load(0); err == nil {
+		t.Fatal("accepted different permissions")
+	}
+}

@@ -19,7 +19,7 @@ transport:
 
 ### type
 
-**设置 `transport` 时必填。**
+Hysteria 2 和 TUIC 自动使用 [QUIC](#quic)，直接在 `transport` 下填写参数，不能指定 `type`。其他协议设置 `transport` 时必须填写 `type`。
 
 | 值 | 适用入站 | 其他字段 |
 | --- | --- | --- |
@@ -31,7 +31,6 @@ transport:
 | `grpc` | VLESS、VMess、Trojan | `service-name` |
 | `xhttp` | VLESS、VMess、Trojan | [XHTTP 字段](#xhttp) |
 | `mkcp` | VLESS、VMess、Trojan | [mKCP 字段](#mkcp) |
-| `quic` | Hysteria 2、TUIC | [QUIC 字段](#quic) |
 
 ### path
 
@@ -104,21 +103,16 @@ transport:
 
 ## QUIC
 
-[Hysteria 2](../inbound/hysteria2.md) 和 [TUIC](../inbound/tuic.md) 都使用 UDP。下面是 Hysteria 2 的默认参数。
+[Hysteria 2](../inbound/hysteria2.md) 和 [TUIC](../inbound/tuic.md) 都使用 UDP。每条连接最多同时接收 128 条由客户端发起的双向流。Hysteria 2 的 QUIC 空闲超时为 30 秒，TUIC 使用底层库的默认值。下例为 Hysteria 2 的默认接收窗口。
 
 ```yaml
 transport:
-  type: quic
-  max-streams: 128
-  max-idle-timeout: 30s
   max-stream-receive-window: 4MiB
   max-connection-receive-window: 10MiB
 ```
 
 | 字段 | Hysteria 2 | TUIC |
 | --- | --- | --- |
-| `max-streams` | 每连接 8 到 1048576 条流 | 正整数，默认 128 |
-| `max-idle-timeout` | 4 到 120 秒 | 省略时由 QUIC 库决定 |
 | `max-stream-receive-window` | 单流窗口至少 16 KiB | 省略时由 QUIC 库决定 |
 | `max-connection-receive-window` | 连接窗口不能小于单流窗口，最大 16 GiB | 省略时由 QUIC 库决定 |
 

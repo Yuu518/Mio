@@ -11,7 +11,7 @@ func (s *Server) startDNS() error {
 		return nil
 	}
 	h := s.resolver.Handler(func() *rule.Table { return s.current.Load().table })
-	slots := make(chan struct{}, s.cfg.Limits.Handshakes)
+	slots := make(chan struct{}, 128)
 	for _, network := range cfg.Network {
 		srv, err := transport.Listen(s.ctx, network, cfg.Listen, slots, h)
 		if err != nil {

@@ -9,7 +9,6 @@ import (
 
 const grouped = `panels:
   - name: main
-    type: xboard
     api:
       version: 2
       url: https://example.org

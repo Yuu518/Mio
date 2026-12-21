@@ -69,7 +69,7 @@ Mio 根据名称生成稳定的内部编号。调整用户顺序或只修改密�
 | 直接填写 | 文件路径 | 内容 |
 | --- | --- | --- |
 | `username` | `username-file` | 用户名，不能包含冒号 |
-| `password` | `password-file` | 密码。Shadowsocks 也可用 `key-file` |
+| `password` | `password-file` | 密码或 Shadowsocks 密钥 |
 | `uuid` | `uuid-file` | VMess、VLESS 或 TUIC 的 UUID |
 | `psk` | `psk-file` | Snell 预共享密钥 |
 | `userkey` | `userkey-file` | Snell 共享 PSK 模式的用户密钥 |
