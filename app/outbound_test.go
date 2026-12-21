@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -16,6 +18,80 @@ import (
 	"mio/protocol/builtin"
 	"mio/protocol/testclient"
 )
+
+func TestShadowsocksInitialPayload(t *testing.T) {
+	cfg, _ := fixture(t, "ss128")
+	in := cfg.Inbounds[0]
+	user, err := os.ReadFile(in.Users[0].Key)
+	check(t, err)
+	server, err := os.ReadFile(in.ServerKeyFile)
+	check(t, err)
+	in.Users[0].ID, in.Users[0].Name = 7, ""
+	credentials := protocol.Credentials{ServerKey: string(server), Users: map[int64]protocol.Credential{7: {Key: string(user)}}}
+	l, err := net.Listen("tcp4", loopback)
+	check(t, err)
+	defer l.Close()
+	p := config.Proxy{Host: "127.0.0.1", Port: uint16(l.Addr().(*net.TCPAddr).Port), Method: in.Method, Password: string(server) + ":" + string(user)}
+	cfg.Inbounds = nil
+	cfg.Route.BlockBitTorrent = true
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	snap := &xboard.Snapshot{Inbound: in, Credentials: credentials, Outbounds: []config.Outbound{{Name: "remote", Type: "shadowsocks", Proxy: p}}, Rules: []config.Rule{{Outbound: "remote"}}}
+	check(t, s.publish(new(xboard.Client), "test", snap, time.Time{}))
+	adapter, err := builtin.Lookup("shadowsocks")
+	check(t, err)
+	client, err := adapter.(protocol.Connector).Client(p)
+	check(t, err)
+	for _, early := range []bool{true, false} {
+		upstream, err := adapter.New(in, credentials, protocol.Handle{Stream: func(_ context.Context, _ int64, c net.Conn, _ protocol.Destination) error {
+			if c.(interface{ HasInitialPayload() bool }).HasInitialPayload() != early {
+				return fmt.Errorf("unexpected initial payload, early=%t", early)
+			}
+			if !early {
+				if _, err := c.Write([]byte("ready")); err != nil {
+					return err
+				}
+			}
+			_, err := io.CopyN(c, c, 10)
+			return err
+		}})
+		check(t, err)
+		defer upstream.Retire()
+		done := make(chan error, 1)
+		go func() {
+			c, err := l.Accept()
+			if err == nil {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(4 * time.Second))
+				err = upstream.TCP(t.Context(), c)
+			}
+			done <- err
+		}()
+		raw, err := net.DialTimeout("tcp", s.listeners[loopback].Addr().String(), time.Second)
+		check(t, err)
+		defer raw.Close()
+		raw.SetDeadline(time.Now().Add(4 * time.Second))
+		open := client.TCP
+		if early {
+			open = client.EarlyTCP
+		}
+		c, err := open(raw, netip.MustParseAddrPort("192.0.2.1:443"))
+		check(t, err)
+		if !early {
+			var banner [5]byte
+			_, err = io.ReadFull(c, banner[:])
+			check(t, err)
+			if string(banner[:]) != "ready" {
+				t.Fatal("missing server greeting")
+			}
+		}
+		exchange(t, c, []byte("first"))
+		exchange(t, c, []byte("again"))
+		c.Close()
+		check(t, <-done)
+	}
+}
 
 func TestOutboundStrategy(t *testing.T) {
 	cfg, tc := fixture(t, "vless")

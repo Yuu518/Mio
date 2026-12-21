@@ -31,6 +31,7 @@ type Dialer struct {
 	Timeout     time.Duration
 	Strategy    config.DialStrategy
 	Concurrent  bool
+	EarlyData   bool
 	Sockets     *atomic.Int64
 	SocketLimit int64
 	Connect     func(context.Context, netip.AddrPort, netip.Addr) (net.Conn, error)

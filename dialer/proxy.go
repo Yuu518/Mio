@@ -26,6 +26,9 @@ func (d Dialer) proxy(ctx context.Context, t *route.Table, o config.Outbound, ne
 		return nil, logging.NewError("missing_outbound", "outbound unavailable")
 	}
 	open := client.TCP
+	if network == "tcp" && d.EarlyData && client.EarlyTCP != nil {
+		open = client.EarlyTCP
+	}
 	d.Connect = nil
 	if network == "udp" {
 		open = client.UDP

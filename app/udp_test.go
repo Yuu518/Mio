@@ -397,9 +397,13 @@ func TestHysteria(t *testing.T) {
 			if string(data) != "udp" || src != dst {
 				t.Fatal(data, src)
 			}
-			check(t, s.store.Checkpoint())
-			up, down, err := s.store.Usage("test", cfg.Inbounds[0].Users[0].ID)
-			check(t, err)
+			var up, down uint64
+			eventually(t, func() bool {
+				check(t, s.store.Checkpoint())
+				up, down, err = s.store.Usage("test", cfg.Inbounds[0].Users[0].ID)
+				check(t, err)
+				return up >= 11 && down >= 11
+			})
 			if up != 11 || down != 11 {
 				t.Fatal(up, down)
 			}

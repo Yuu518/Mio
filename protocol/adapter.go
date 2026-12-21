@@ -71,9 +71,20 @@ type Datagrams interface {
 	WriteTo([]byte, string) (int, error)
 	Close() error
 }
-type DatagramBuffer interface {
+type Buffer interface {
 	Bytes() []byte
 	Release()
+}
+type DatagramBuffer = Buffer
+type StreamReader interface {
+	ReadChunk() (Buffer, error)
+}
+type StreamWriter interface {
+	PrepareWrite([]byte) ([]byte, func([]byte) (int, error))
+}
+type BufferedStreamWriter interface {
+	StreamWriter
+	WriteBuffer(int) Buffer
 }
 type DatagramReader interface {
 	ReadDatagram() (DatagramBuffer, string, error)

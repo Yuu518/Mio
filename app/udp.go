@@ -44,10 +44,20 @@ func (p *peer) release() {
 	}
 }
 
+const (
+	maxPeers          = 32
+	maxPendingPeers   = 8
+	maxPendingPackets = 64
+)
+
 type association struct {
 	*flow
 	mu        sync.Mutex
 	peers     map[string]*peer
+	lastAddr  string
+	lastPeer  *peer
+	pending   map[string][][]byte
+	opening   int
 	writeMu   sync.Mutex
 	local     protocol.Datagrams
 	responses chan datagram
@@ -55,18 +65,42 @@ type association struct {
 	once      sync.Once
 	workers   sync.WaitGroup
 	idle      time.Duration
+	started   time.Time
+	active    atomic.Int64
 	timer     *time.Timer
 }
 
 func newAssociation(f *flow, local protocol.Datagrams) *association {
-	a := &association{flow: f, peers: map[string]*peer{}, local: local, idle: f.a.server.cfg.Timeouts.UDP}
+	a := &association{flow: f, peers: map[string]*peer{}, local: local, idle: f.a.server.cfg.Timeouts.UDP, started: time.Now()}
 	if local == nil {
 		a.responses = make(chan datagram, 64)
+	} else if f.query.Protocol == "snell" {
+		a.pending = make(map[string][][]byte)
+	}
+	if local == nil || a.pending != nil {
 		a.pool = f.a.server.buffers.Packets()
 	}
-	a.timer = time.AfterFunc(a.idle, f.cancel)
+	a.mu.Lock()
+	a.timer = time.AfterFunc(a.idle, a.expire)
+	a.mu.Unlock()
 	context.AfterFunc(f.ctx, func() { a.Close() })
 	return a
+}
+
+func (a *association) expire() {
+	if a.ctx.Err() != nil {
+		return
+	}
+	remaining := time.Duration(a.active.Load()) + a.idle - time.Since(a.started)
+	if remaining <= 0 {
+		a.cancel()
+		return
+	}
+	a.mu.Lock()
+	if a.ctx.Err() == nil {
+		a.timer.Reset(remaining)
+	}
+	a.mu.Unlock()
 }
 
 func (a *association) Close() error {
@@ -76,6 +110,7 @@ func (a *association) Close() error {
 			a.local.Close()
 		}
 		a.mu.Lock()
+		a.lastAddr, a.lastPeer = "", nil
 		for _, p := range a.peers {
 			p.conn.Close()
 		}
@@ -181,7 +216,7 @@ func (a *association) forwardRequests() {
 				return
 			}
 			if a.ctx.Err() == nil {
-				a.WriteTo(b.Bytes(), addr)
+				a.writeTo(b.Bytes(), addr, a.pending != nil)
 			}
 			b.Release()
 		}
@@ -193,13 +228,12 @@ func (a *association) forwardRequests() {
 		if err != nil || a.ctx.Err() != nil {
 			return
 		}
-		a.WriteTo(data[:n], addr)
+		a.writeTo(data[:n], addr, a.pending != nil)
 	}
 }
 
 func (a *association) allowed(p *peer) bool {
-	plan := a.a.server.current.Load()
-	table := plan.routes(a.a.addr)
+	table := a.a.server.current.Load().routes(a.a.addr)
 	if p.table != nil && p.table == table {
 		return true
 	}
@@ -207,16 +241,47 @@ func (a *association) allowed(p *peer) bool {
 	return decision != "reject" && table.Bind(decision) == p.bind && table.Proxy(decision) == p.proxy
 }
 
-func (a *association) open(address string) (*peer, error) {
+func (a *association) enqueue(address string, data []byte) error {
+	queue := a.pending[address]
+	if len(queue) >= maxPendingPackets {
+		return logging.NewError("udp_limit", "UDP request queue full")
+	}
+	s := a.a.server
+	size := int64(relay.PacketSize(len(data)))
+	if s.queued.Add(size) > int64(s.cfg.Limits.Buffers.Queue) {
+		s.queued.Add(-size)
+		return logging.NewError("udp_limit", "UDP queue budget exhausted")
+	}
+	b := a.pool.Take(len(data))
+	copy(b, data)
+	a.pending[address] = append(queue, b)
+	return nil
+}
+
+func (a *association) open(address string, data []byte, async bool) (*peer, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.ctx.Err() != nil {
 		return nil, net.ErrClosed
 	}
-	if p := a.peers[address]; p != nil {
+	if async && len(a.pending) > 0 {
+		if _, waiting := a.pending[address]; waiting {
+			return nil, a.enqueue(address, data)
+		}
+	}
+	p := a.lastPeer
+	if p == nil || address != a.lastAddr {
+		p = a.peers[address]
+	}
+	if p != nil {
 		if a.allowed(p) {
+			a.lastAddr, a.lastPeer = address, p
+			a.workers.Add(1)
 			p.refs.Add(1)
 			return p, nil
+		}
+		if a.lastPeer == p {
+			a.lastAddr, a.lastPeer = "", nil
 		}
 		p.conn.Close()
 		delete(a.peers, address)
@@ -228,11 +293,64 @@ func (a *association) open(address string) (*peer, error) {
 	}
 	log := connectionLog{inbound: a.log.inbound, session: a.log.id, id: logging.NextID(), started: time.Now()}
 	query := a.destination(dst)
-	if len(a.peers) >= 32 {
+	if len(a.peers)+a.opening >= maxPeers || async && len(a.pending) >= maxPendingPeers {
 		err := logging.NewError("udp_limit", "too many UDP peers")
 		log.result(s, query, dialer.Outcome{Stage: "admission"}, err)
 		return nil, err
 	}
+	if async {
+		if err := a.enqueue(address, data); err != nil {
+			return nil, err
+		}
+		a.opening++
+		a.workers.Go(func() { a.openPending(address, query, log) })
+		return nil, nil
+	}
+	a.workers.Add(1)
+	p, err = a.dialPeer(query, log)
+	if err != nil {
+		a.workers.Done()
+		return nil, err
+	}
+	a.addPeer(address, p)
+	return p, nil
+}
+
+func (a *association) openPending(address string, query route.Query, log connectionLog) {
+	p, err := a.dialPeer(query, log)
+	a.mu.Lock()
+	a.opening--
+	if err == nil {
+		if a.ctx.Err() != nil {
+			p.conn.Close()
+			err = net.ErrClosed
+		} else {
+			a.addPeer(address, p)
+			defer p.release()
+		}
+	}
+	for {
+		queue := a.pending[address]
+		if err != nil || len(queue) == 0 {
+			delete(a.pending, address)
+			a.mu.Unlock()
+			for _, data := range queue {
+				a.recycle(data)
+			}
+			return
+		}
+		data := queue[0]
+		queue[0] = nil
+		a.pending[address] = queue[1:]
+		a.mu.Unlock()
+		_, err = a.send(p, data)
+		a.recycle(data)
+		a.mu.Lock()
+	}
+}
+
+func (a *association) dialPeer(query route.Query, log connectionLog) (*peer, error) {
+	s := a.a.server
 	c, out, err := a.connect(query, log)
 	if err != nil {
 		log.result(s, query, out, err)
@@ -263,38 +381,57 @@ func (a *association) open(address string) (*peer, error) {
 	if !table.Dynamic() {
 		p.table = table
 	}
-	p.refs.Store(2)
-	a.peers[address] = p
-	a.workers.Go(func() { a.receive(address, p) })
 	return p, nil
 }
 
+func (a *association) addPeer(address string, p *peer) {
+	p.refs.Store(2)
+	a.peers[address] = p
+	a.lastAddr, a.lastPeer = address, p
+	a.workers.Go(func() { a.receive(address, p) })
+}
+
 func (a *association) WriteTo(buf []byte, address string) (int, error) {
-	if !a.enter() {
+	return a.writeTo(buf, address, false)
+}
+
+func (a *association) writeTo(buf []byte, address string, async bool) (int, error) {
+	if a.ctx.Err() != nil {
 		return 0, net.ErrClosed
 	}
-	defer a.workers.Done()
 	if len(buf) > 65507 {
 		return 0, io.ErrShortBuffer
 	}
 	if a.a.server.cfg.Route.BlockBitTorrent && bittorrent.Packet(buf) {
 		return 0, dialer.ErrRejected
 	}
-	p, err := a.open(address)
+	p, err := a.open(address, buf, async)
 	if err != nil {
 		return 0, err
 	}
+	if p == nil {
+		return len(buf), nil
+	}
+	defer a.workers.Done()
 	defer p.release()
-	if err = a.a.owner.bandwidth.Wait(a.ctx, true, len(buf)); err != nil {
+	return a.send(p, buf)
+}
+
+func (a *association) send(p *peer, buf []byte) (int, error) {
+	if err := a.a.owner.bandwidth.Wait(a.ctx, true, len(buf)); err != nil {
 		return 0, err
+	}
+	if a.ctx.Err() != nil {
+		return 0, net.ErrClosed
 	}
 	if !a.allowed(p) {
 		return 0, dialer.ErrRejected
 	}
+	now := time.Now()
 	if p.proxy.Name == "" {
-		p.conn.SetWriteDeadline(time.Now().Add(a.idle))
+		p.conn.SetWriteDeadline(now.Add(a.idle))
 	} else {
-		p.conn.SetDeadline(time.Now().Add(a.idle))
+		p.conn.SetDeadline(now.Add(a.idle))
 	}
 	n, err := p.conn.Write(buf)
 	if err == nil {
@@ -306,10 +443,11 @@ func (a *association) WriteTo(buf []byte, address string) (int, error) {
 }
 
 func (a *association) touch(p *peer) {
-	if p.proxy.Name == "" {
-		p.active.Store(int64(time.Since(p.log.started)))
+	now := time.Now()
+	if p != nil && p.proxy.Name == "" {
+		p.active.Store(int64(now.Sub(p.log.started)))
 	}
-	a.timer.Reset(a.idle)
+	a.active.Store(int64(now.Sub(a.started)))
 }
 
 func (a *association) receive(key string, p *peer) {
@@ -320,6 +458,9 @@ func (a *association) receive(key string, p *peer) {
 		a.mu.Lock()
 		if a.peers[key] == p {
 			delete(a.peers, key)
+		}
+		if a.lastPeer == p {
+			a.lastAddr, a.lastPeer = "", nil
 		}
 		a.mu.Unlock()
 	}()

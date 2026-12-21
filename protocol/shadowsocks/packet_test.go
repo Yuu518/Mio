@@ -45,6 +45,75 @@ func (w replyWire) WriteTo(data []byte, _ net.Addr) (int, error) {
 	return w.wire.Write(data)
 }
 
+func TestAEADPacketIdentity(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			const method = "aes-128-gcm"
+			const password = "test-password"
+			cred := protocol.Credentials{Users: map[int64]protocol.Credential{7: {Key: password}}}
+			if count == 2 {
+				cred.Users[8] = protocol.Credential{Key: "other-password"}
+			}
+			src := netip.MustParseAddrPort("192.0.2.1:1234")
+			dst := netip.MustParseAddrPort("[2001:db8::1]:443")
+			payload := []byte("query")
+			ready := make(chan protocol.Datagrams, 1)
+			done := make(chan struct{})
+			defer close(done)
+			h := protocol.Handle{Packet: func(_ context.Context, uid int64, ip netip.Addr, local protocol.Datagrams) error {
+				if uid != 7 || ip != src.Addr() {
+					t.Error("incorrect UDP identity")
+				}
+				ready <- local
+				<-done
+				return nil
+			}}
+			s, err := (Adapter{}).New(config.Inbound{Method: method}, cred, h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := (Adapter{}).Client(config.Proxy{Method: method, Password: password})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire := new(packetWire)
+			c, err := client.UDP(wire, dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Packet(t.Context(), replyWire{wire: wire})(src, wire.data); err != nil {
+				t.Fatal(err)
+			}
+			var local protocol.Datagrams
+			select {
+			case local = <-ready:
+			case <-time.After(time.Second):
+				t.Fatal("UDP session did not start")
+			}
+			data := make([]byte, 4096)
+			n, address, err := local.ReadFrom(data)
+			if err != nil || address != dst.String() || !bytes.Equal(data[:n], payload) {
+				t.Fatal(n, address, err)
+			}
+			if _, err = local.WriteTo(payload, "[2001:db8::1]:444"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.Read(data); err == nil {
+				t.Fatal("accepted unexpected UDP source")
+			}
+			if _, err = local.WriteTo(payload, address); err != nil {
+				t.Fatal(err)
+			}
+			if n, err = c.Read(data); err != nil || !bytes.Equal(data[:n], payload) {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}
+
 func TestUDP2022SessionLifecycle(t *testing.T) {
 	for _, size := range []int{16, 32} {
 		method := fmt.Sprintf("2022-blake3-aes-%d-gcm", 8*size)
@@ -75,7 +144,7 @@ func TestUDP2022SessionLifecycle(t *testing.T) {
 				<-done
 				return nil
 			}}
-			s, err := newUDP2022(size, key(1), []int64{7}, []string{key(2)}, handle)
+			s, err := newService2022(size, key(1), []int64{7}, []string{key(2)}, handle)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -132,7 +201,19 @@ func TestUDP2022SessionLifecycle(t *testing.T) {
 			payload = bytes.Repeat([]byte{7}, 8192)
 			send()
 			check(second)
+			sizes := []int{128, 256, 257, 1200}
+			for i := range 128 {
+				payload = bytes.Repeat([]byte{byte(i)}, sizes[i%len(sizes)])
+				send()
+			}
 			s.retire()
+			for i := range 128 {
+				data := make([]byte, 1200)
+				n, addr, err := second.ReadFrom(data)
+				if err != nil || addr != dst.String() || !bytes.Equal(data[:n], bytes.Repeat([]byte{byte(i)}, sizes[i%len(sizes)])) {
+					t.Fatal("burst packet", i, n, addr, err)
+				}
+			}
 			if err := deliver(src, packet); !errors.Is(err, net.ErrClosed) {
 				t.Fatal(err)
 			}
@@ -187,11 +268,44 @@ func (p *packetSource) ReadPacket(dst *buf.Buffer) (M.Socksaddr, error) {
 	return addr, err
 }
 
+func TestPacketQueueBudget(t *testing.T) {
+	q := newInbox()
+	push := func(size int) bool {
+		if !q.reserve(size) {
+			return false
+		}
+		b := buf.NewSize(size)
+		b.Extend(1)
+		q.packets <- input{b, "127.0.0.1:53"}
+		return true
+	}
+	for range 4 {
+		if !push(65536) {
+			t.Fatal("large packet rejected before budget was exhausted")
+		}
+	}
+	if push(1) {
+		t.Fatal("exceeded input buffer budget")
+	}
+	if _, _, err := q.ReadFrom(nil); !errors.Is(err, io.ErrShortBuffer) {
+		t.Fatal(err)
+	}
+	if !push(65536) || push(1) {
+		t.Fatal("short read did not restore the full buffer capacity")
+	}
+	close(q.packets)
+	q.drain()
+	if n := q.queued.Load(); n != 0 {
+		t.Fatal("queued bytes after drain", n)
+	}
+}
+
 func TestPacketQueueOwnership(t *testing.T) {
+	const capacity = 128
 	for _, fallback := range []bool{false, true} {
 		for _, drain := range []bool{false, true} {
 			src := &packetSource{ready: make(chan struct{}), fallback: fallback}
-			for i := range 8 {
+			for i := range capacity + 1 {
 				b := buf.NewSize(128)
 				b.Write([]byte{byte(i), 42})
 				src.packets = append(src.packets, b)
@@ -199,17 +313,21 @@ func TestPacketQueueOwnership(t *testing.T) {
 			d := new(dispatcher)
 			h := d.handler(protocol.Handle{Packet: func(ctx context.Context, id int64, ip netip.Addr, q protocol.Datagrams) error {
 				<-src.ready
-				if !src.initialized || src.next != 8 {
+				if !src.initialized || src.next != len(src.packets) {
 					t.Fatal("reader did not consume all packets", src.initialized, src.next)
 				}
-				if !fallback && (src.packets[0].Len() != 2 || src.packets[4].Len() != 0) {
-					t.Fatal("queue did not retain only the first four packets")
+				if !fallback && (src.packets[capacity-1].Len() != 2 || src.packets[capacity].Len() != 0) {
+					t.Fatal("queue did not retain the burst or release the excess packet")
 				}
 				if !drain {
 					return nil
 				}
 				data := make([]byte, 2)
-				for i, want := range []string{"127.0.0.1:53", "", "[::1]:5353", "127.0.0.1:53"} {
+				for i := range capacity {
+					want := "127.0.0.1:53"
+					if i == 2 {
+						want = "[::1]:5353"
+					}
 					if i == 1 {
 						if _, _, err := q.ReadFrom(data[:1]); !errors.Is(err, io.ErrShortBuffer) {
 							t.Fatal(err)

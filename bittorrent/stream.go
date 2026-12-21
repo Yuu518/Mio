@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mio/logging"
+	"mio/protocol"
 )
 
 const (
@@ -37,7 +38,84 @@ func (s *stream) matches(data []byte) bool {
 type guardedReader struct{ stream }
 
 func GuardReads(c net.Conn) net.Conn {
-	return &guardedReader{stream{Conn: c}}
+	r := &guardedReader{stream{Conn: c}}
+	if src, ok := c.(protocol.StreamReader); ok {
+		chunks := &guardedChunks{guardedReader: r, src: src}
+		if w, ok := c.(protocol.BufferedStreamWriter); ok {
+			return &guardedFrames{chunks, w}
+		}
+		return chunks
+	}
+	return r
+}
+
+type guardedChunks struct {
+	*guardedReader
+	src protocol.StreamReader
+}
+
+type guardedFrames struct {
+	*guardedChunks
+	protocol.BufferedStreamWriter
+}
+
+type prefixBuffer []byte
+
+func (b prefixBuffer) Bytes() []byte { return b }
+func (prefixBuffer) Release()        {}
+
+func (c *guardedChunks) YieldAfterChunk(active bool) bool {
+	p, ok := c.src.(interface{ YieldAfterChunk(bool) bool })
+	return ok && p.YieldAfterChunk(active)
+}
+
+func (c *guardedChunks) ReadChunk() (protocol.Buffer, error) {
+	if c.allowed.Load() {
+		return c.src.ReadChunk()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.matched == len(handshake) {
+		return nil, errBitTorrent
+	}
+	start := c.matched
+	waiting := false
+	for {
+		b, err := c.src.ReadChunk()
+		if b != nil && !c.matches(b.Bytes()) {
+			c.allowed.Store(true)
+			if c.matched == start {
+				return b, err
+			}
+			data := make(prefixBuffer, c.matched-start+len(b.Bytes()))
+			copy(data, handshake[start:c.matched])
+			copy(data[c.matched-start:], b.Bytes())
+			b.Release()
+			return data, err
+		}
+		if b != nil {
+			b.Release()
+		}
+		if c.matched == len(handshake) {
+			return nil, errBitTorrent
+		}
+		if c.matched == start {
+			return nil, err
+		}
+		if err != nil || b == nil {
+			if waiting && os.IsTimeout(err) {
+				err = nil
+			}
+			return prefixBuffer(handshake[start:c.matched]), err
+		}
+		if !waiting {
+			if start > 0 || c.Conn.SetReadDeadline(time.Now().Add(prefixTimeout)) != nil {
+				return prefixBuffer(handshake[start:c.matched]), nil
+			}
+			waiting = true
+			defer c.Conn.SetReadDeadline(time.Time{})
+		}
+	}
 }
 
 func (c *guardedReader) Read(p []byte) (int, error) {

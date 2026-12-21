@@ -30,6 +30,7 @@ type flow struct {
 	counter   *accounting.Counter
 	release   func()
 	frameSize int
+	earlyData bool
 	connected func(net.Conn, net.Conn) (net.Conn, error)
 }
 
@@ -196,6 +197,7 @@ func (f *flow) connect(query route.Query, log connectionLog) (net.Conn, dialer.O
 	s := f.a.server
 	p := s.current.Load()
 	d := dialer.Dialer{Resolver: s.resolver, Timeout: s.cfg.Route.DialTimeout, Strategy: s.cfg.Route.Strategy, Concurrent: s.cfg.Route.Concurrent}
+	d.EarlyData = f.earlyData
 	if f.query.Network == "udp" {
 		d.Connect = dialer.ConnectUDP
 		d.Sockets = &s.sockets
@@ -237,6 +239,9 @@ func handleStream(ctx context.Context, id int64, local net.Conn, dst protocol.De
 
 func (f *flow) relay(local net.Conn, dst protocol.Destination) error {
 	defer f.end()
+	if src, ok := local.(interface{ HasInitialPayload() bool }); ok {
+		f.earlyData = src.HasInitialPayload()
+	}
 	remote, err := f.dial(dst)
 	if err != nil {
 		return err

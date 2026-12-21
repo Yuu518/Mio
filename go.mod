@@ -23,6 +23,7 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/xtls/reality v0.0.0-20261108101329-4bb46b2afd8b
 	github.com/xtls/xray-core v1.260327.1-0.20261216235140-882272144349
+	github.com/zeebo/blake3 v0.2.4
 	go.etcd.io/bbolt v1.5.1
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.62.0

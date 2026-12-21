@@ -13,15 +13,19 @@ import (
 	"github.com/database64128/shadowsocks-go/conn"
 	"github.com/database64128/shadowsocks-go/ss2022"
 	"github.com/database64128/shadowsocks-go/zerocopy"
+	"github.com/sagernet/sing-shadowsocks/shadowaead"
 	"github.com/sagernet/sing/common/buf"
 
 	"mio/expiringmap"
 	"mio/protocol"
 )
 
-type udp2022 struct {
+type service2022 struct {
 	mu      sync.Mutex
 	codec   *ss2022.UDPServer
+	key     []byte
+	salts   ss2022.SaltPool
+	header  int
 	single  int64
 	handle  protocol.Handle
 	active  map[uint64]*channel2022
@@ -35,27 +39,90 @@ type state2022 struct {
 	unpacker zerocopy.ServerUnpacker
 	writeMu  sync.Mutex
 	packer   zerocopy.ServerPacker
+	room     zerocopy.Headroom
 }
 
 type channel2022 struct {
 	inbox
-	server *udp2022
-	state  *state2022
-	id     uint64
-	pc     net.PacketConn
-	source netip.AddrPort
-	last   conn.Addr
-	target string
-	reply  []byte
+	server  *service2022
+	state   *state2022
+	id      uint64
+	pc      net.PacketConn
+	source  netip.AddrPort
+	last    conn.Addr
+	target  string
+	address string
+	dst     netip.AddrPort
+	reply   []byte
 }
 
-func newUDP2022(size int, server string, ids []int64, values []string, handle protocol.Handle) (*udp2022, error) {
+const (
+	smallPacketSize  = 256
+	mtuPacketSize    = 1536
+	mediumPacketSize = 4096
+	largePacketSize  = 16384
+	maxPacketSize    = 65536
+)
+
+var (
+	smallPackets  = framePool(smallPacketSize)
+	mtuPackets    = framePool(mtuPacketSize)
+	mediumPackets = framePool(mediumPacketSize)
+	largePackets  = framePool(largePacketSize)
+	maxPackets    = framePool(maxPacketSize)
+)
+
+func packetPool(n int) (*sync.Pool, int) {
+	switch {
+	case n <= smallPacketSize:
+		return smallPackets, smallPacketSize
+	case n <= mtuPacketSize:
+		return mtuPackets, mtuPacketSize
+	case n <= mediumPacketSize:
+		return mediumPackets, mediumPacketSize
+	case n <= largePacketSize:
+		return largePackets, largePacketSize
+	case n <= maxPacketSize:
+		return maxPackets, maxPacketSize
+	default:
+		return nil, n
+	}
+}
+
+func (q *channel2022) enqueue(data []byte, dst conn.Addr) {
+	pool, size := packetPool(len(data))
+	if !q.reserve(size) {
+		return
+	}
+	if !q.last.Equals(dst) || q.target == "" {
+		q.last, q.target = dst, dst.String()
+	}
+	var packet packetBuffer
+	if pool != nil {
+		b := pool.Get().(*frame2022)
+		b.data = b.data[:len(data)]
+		copy(b.data, data)
+		packet = b
+	} else {
+		b := buf.NewSize(len(data))
+		b.Write(data)
+		packet = b
+	}
+	q.packets <- input{packet, q.target}
+}
+
+func newService2022(size int, server string, ids []int64, values []string, handle protocol.Handle) (*service2022, error) {
 	decode := func(value string) ([]byte, error) {
 		key, err := base64.StdEncoding.Strict().DecodeString(value)
 		if err != nil || len(key) != size || base64.StdEncoding.EncodeToString(key) != value {
 			return nil, fmt.Errorf("expected %d-byte Base64 key", size)
 		}
 		return key, nil
+	}
+	s := &service2022{
+		header: size + ss2022.TCPRequestFixedLengthHeaderLength + shadowaead.Overhead,
+		handle: handle,
+		active: make(map[uint64]*channel2022),
 	}
 	if server == "" {
 		key, err := decode(values[0])
@@ -66,8 +133,10 @@ func newUDP2022(size int, server string, ids []int64, values []string, handle pr
 		if err != nil {
 			return nil, err
 		}
-		codec := ss2022.NewUDPServer(0, user, ss2022.ServerIdentityCipherConfig{}, ss2022.PadPlainDNS)
-		return &udp2022{codec: codec, single: ids[0], handle: handle, active: make(map[uint64]*channel2022)}, nil
+		s.key = key
+		s.single = ids[0]
+		s.codec = ss2022.NewUDPServer(0, user, ss2022.ServerIdentityCipherConfig{}, ss2022.PadPlainDNS)
+		return s, nil
 	}
 	key, err := decode(server)
 	if err != nil {
@@ -89,12 +158,21 @@ func newUDP2022(size int, server string, ids []int64, values []string, handle pr
 		}
 		users[ss2022.PSKHash(key)] = user
 	}
-	codec := ss2022.NewUDPServer(0, ss2022.UserCipherConfig{}, identity, ss2022.PadPlainDNS)
-	codec.ReplaceUserLookupMap(users)
-	return &udp2022{codec: codec, handle: handle, active: make(map[uint64]*channel2022)}, nil
+	s.key = key
+	s.header += ss2022.IdentityHeaderLength
+	s.codec = ss2022.NewUDPServer(0, ss2022.UserCipherConfig{}, identity, ss2022.PadPlainDNS)
+	s.codec.ReplaceUserLookupMap(users)
+	return s, nil
 }
 
-func (s *udp2022) packet(ctx context.Context, pc net.PacketConn) protocol.PacketHandler {
+func (s *service2022) user(name string) (int64, error) {
+	if s.single != 0 {
+		return s.single, nil
+	}
+	return strconv.ParseInt(name, 10, 64)
+}
+
+func (s *service2022) packet(ctx context.Context, pc net.PacketConn) protocol.PacketHandler {
 	s.mu.Lock()
 	if s.stop == nil && !s.retired {
 		s.stop = context.AfterFunc(ctx, s.retire)
@@ -122,12 +200,9 @@ func (s *udp2022) packet(ctx context.Context, pc net.PacketConn) protocol.Packet
 			if err != nil {
 				return err
 			}
-			user := s.single
-			if user == 0 {
-				user, err = strconv.ParseInt(name, 10, 64)
-				if err != nil {
-					return err
-				}
+			user, err := s.user(name)
+			if err != nil {
+				return err
 			}
 			state = &state2022{user: user, unpacker: unpacker}
 		}
@@ -141,23 +216,16 @@ func (s *udp2022) packet(ctx context.Context, pc net.PacketConn) protocol.Packet
 			} else if s.idle != nil {
 				s.idle.Delete(id)
 			}
-			q = &channel2022{inbox: inbox{make(chan input, 4)}, server: s, state: state, id: id, pc: pc, source: src}
+			q = &channel2022{inbox: newInbox(), server: s, state: state, id: id, pc: pc, source: src}
 			s.active[id] = q
 			go q.run(ctx)
 		}
-		if len(q.packets) < cap(q.packets) {
-			if !q.last.Equals(dst) {
-				q.last, q.target = dst, dst.String()
-			}
-			b := buf.NewSize(size)
-			b.Write(data[start : start+size])
-			q.packets <- input{b, q.target}
-		}
+		q.enqueue(data[start:start+size], dst)
 		return nil
 	}
 }
 
-func (s *udp2022) retire() {
+func (s *service2022) retire() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.retired {
@@ -198,20 +266,25 @@ func (q *channel2022) Close() error {
 }
 
 func (q *channel2022) WriteTo(data []byte, address string) (int, error) {
-	addr, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return 0, err
-	}
 	state := q.state
 	state.writeMu.Lock()
 	defer state.writeMu.Unlock()
+	if address != q.address || address == "" {
+		addr, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return 0, err
+		}
+		q.address, q.dst = address, addr
+	}
 	if state.packer == nil {
+		var err error
 		state.packer, err = state.unpacker.NewPacker()
 		if err != nil {
 			return 0, err
 		}
+		state.room = state.packer.ServerPackerInfo().Headroom
 	}
-	room := state.packer.ServerPackerInfo().Headroom
+	room := state.room
 	if q.reply == nil {
 		q.reply = make([]byte, 4096)
 	}
@@ -223,11 +296,11 @@ func (q *channel2022) WriteTo(data []byte, address string) (int, error) {
 		}
 		defer buf.Put(b)
 	}
-	if addr.Port() == 53 {
+	if q.dst.Port() == 53 {
 		clear(b[:room.Front])
 	}
 	copy(b[room.Front:], data)
-	start, size, err := state.packer.PackInPlace(b, addr, room.Front, len(data), 65507)
+	start, size, err := state.packer.PackInPlace(b, q.dst, room.Front, len(data), 65507)
 	if err != nil {
 		return 0, err
 	}

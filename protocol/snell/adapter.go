@@ -1,8 +1,11 @@
 package snell
 
 import (
+	"context"
 	"errors"
 	"math"
+	"net"
+	"net/netip"
 
 	snell "github.com/sagernet/sing-snell"
 	"github.com/sagernet/sing-snell/snellv5"
@@ -32,6 +35,10 @@ type multiService interface {
 }
 
 func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol.Handle) (*protocol.Server, error) {
+	return newServer(in, cred, handle, nil)
+}
+
+func newServer(in config.Inbound, cred protocol.Credentials, handle protocol.Handle, previous *activity) (*protocol.Server, error) {
 	if in.TLS != nil || in.Method != "" {
 		return nil, errors.New("invalid Snell options")
 	}
@@ -39,11 +46,29 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 	if err != nil {
 		return nil, err
 	}
+	var usage *activity
+	if in.Authentication == "psk" && cred.Users == nil {
+		usage = previous.update(cred, ids, values)
+	}
 	keys := make([][]byte, len(values))
 	for i, s := range values {
 		keys[i] = []byte(s)
 	}
 	h := singbridge.Handler{Handle: handle}
+	if usage != nil && handle.Stream != nil {
+		h.Stream = func(ctx context.Context, id int64, c net.Conn, dst protocol.Destination) error {
+			usage.record(id)
+			return handle.Stream(ctx, id, c, dst)
+		}
+	}
+	if handle.Packet != nil {
+		h.Packet = func(ctx context.Context, id int64, src netip.Addr, local protocol.Datagrams) error {
+			if usage != nil {
+				usage.record(id)
+			}
+			return handle.Packet(ctx, id, src, packetStream(local))
+		}
+	}
 	auth := snell.MultiUserAuthenticationPSK
 	psk := []byte(cred.ServerKey)
 	switch in.Authentication {
@@ -66,10 +91,32 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 	}
 	wrap := func(svc singbridge.Service) *protocol.Server {
 		server := singbridge.WrapUser(svc, in.UserID)
+		serve := server.TCP
+		start := newV5Reader
+		if in.Version == 6 {
+			start = newUnshapedReader
+		}
+		server.TCP = func(ctx context.Context, c net.Conn) error {
+			if in.Version == 6 && in.Mode != "unshaped" {
+				return serve(ctx, &recordConn{singbridge.NewFrameConn(c)})
+			}
+			input := singbridge.NewFrameConn(c)
+			if start != nil && (in.Obfs == "" || in.Obfs == "none") {
+				return serve(ctx, &uploadConn{BufferedConn: input, start: start})
+			}
+			return serve(ctx, input)
+		}
 		if in.Version == 5 {
+			server.Connected = buffered
 			server.TCPFrameSize = snell.MaxPayloadLen
-		} else if in.Mode == "unshaped" {
-			server.TCPFrameSize = math.MaxUint16
+		} else {
+			shaped := in.Mode != "unshaped"
+			if !shaped {
+				server.TCPFrameSize = math.MaxUint16
+			}
+			server.Connected = func(local, remote net.Conn) (net.Conn, error) {
+				return bufferedRecords(local, remote, shaped)
+			}
 		}
 		return server
 	}
@@ -118,5 +165,11 @@ func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol
 	if err = service.UpdateUsers(ids, keys); err != nil {
 		return nil, err
 	}
-	return wrap(service), nil
+	server := wrap(service)
+	if usage != nil {
+		server.Rekey = func(next protocol.Credentials) (*protocol.Server, error) {
+			return newServer(in, next, handle, usage)
+		}
+	}
+	return server, nil
 }

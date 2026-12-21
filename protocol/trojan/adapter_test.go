@@ -1,19 +1,40 @@
 package trojan
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"net/netip"
 	"testing"
 
 	"mio/config"
+	"mio/protocol"
 )
+
+func BenchmarkPacketRoundTrip(b *testing.B) {
+	wire := new(packetWire)
+	p := &packet{Conn: wire, reader: bufio.NewReaderSize(wire, 512)}
+	data := make([]byte, 128)
+	dst := "127.0.0.1:443"
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := p.WriteTo(data, dst); err != nil {
+			b.Fatal(err)
+		}
+		if n, addr, err := p.ReadFrom(data); err != nil || n != len(data) || addr != dst {
+			b.Fatal(n, addr, err)
+		}
+	}
+}
 
 type packetWire struct {
 	net.Conn
 	data   bytes.Buffer
 	writes int
+	reads  int
+	limit  int
 }
 
 func (w *packetWire) Write(p []byte) (int, error) {
@@ -21,7 +42,61 @@ func (w *packetWire) Write(p []byte) (int, error) {
 	return w.data.Write(p)
 }
 
-func (w *packetWire) Read(p []byte) (int, error) { return w.data.Read(p) }
+func (w *packetWire) Read(p []byte) (int, error) {
+	w.reads++
+	if w.limit > 0 {
+		p = p[:min(len(p), w.limit)]
+	}
+	return w.data.Read(p)
+}
+
+func TestHandshakePayload(t *testing.T) {
+	const key = "test"
+	client, err := (Adapter{}).Client(config.Proxy{Password: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := netip.MustParseAddrPort("[2001:db8::1]:443")
+	w := new(packetWire)
+	if _, err := client.TCP(w, dst); err != nil {
+		t.Fatal(err)
+	}
+	w.data.WriteString("hello")
+	request := bytes.Clone(w.data.Bytes())
+	h := protocol.Handle{Stream: func(ctx context.Context, id int64, c net.Conn, d protocol.Destination) error {
+		if id != 1 || d.IP != dst.Addr() || d.Port != dst.Port() {
+			t.Fatal(id, d)
+		}
+		var data [5]byte
+		if _, err := io.ReadFull(c, data[:]); err != nil || string(data[:]) != "hello" {
+			t.Fatal(data, err)
+		}
+		return nil
+	}}
+	s, err := (Adapter{}).New(config.Inbound{TLS: &config.TLS{}}, protocol.Credentials{Users: map[int64]protocol.Credential{1: {Key: key}}}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.TCP(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+	if w.reads != 1 {
+		t.Fatal("reads for a complete handshake and payload", w.reads)
+	}
+	w.limit = 1
+	w.data.Write(request)
+	if err = s.TCP(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, 56, 57, 58, len(request) - 6} {
+		w.data.Reset()
+		w.data.Write(request)
+		w.data.Bytes()[i] ^= 1
+		if err := s.TCP(t.Context(), w); err == nil {
+			t.Fatal("invalid header accepted", i)
+		}
+	}
+}
 
 func TestPacketWrites(t *testing.T) {
 	client, err := (Adapter{}).Client(config.Proxy{Password: "test"})
@@ -49,6 +124,31 @@ func TestPacketWrites(t *testing.T) {
 		}
 		if n, err := c.Write(make([]byte, 65536)); err != io.ErrShortBuffer || n != 0 || wire.data.Len() != 0 {
 			t.Fatal(n, err)
+		}
+	}
+}
+
+func TestPacketDestinations(t *testing.T) {
+	w := &packetWire{limit: 1}
+	c := &packet{Conn: w, reader: bufio.NewReaderSize(w, 512)}
+	targets := []string{"127.0.0.1:53", "127.0.0.1:53", "[2001:db8::1]:443", "example.org:8080", "127.0.0.1:80"}
+	for i, dst := range targets {
+		if _, err := c.WriteTo([]byte{byte(i)}, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var data [1]byte
+	for i, dst := range targets {
+		if n, addr, err := c.ReadFrom(data[:]); err != nil || n != 1 || addr != dst || data[0] != byte(i) {
+			t.Fatal(n, addr, data, err)
+		}
+	}
+	for _, frame := range []string{"\x04\x01", "\x01\x7f\x00\x00\x01\x00\x50\x00\x01\rX", "\x01\x7f\x00\x00\x01\x00\x50\x00\x02\r\n"} {
+		w.data.Reset()
+		w.data.WriteString(frame)
+		c.reader.Reset(w)
+		if _, _, err := c.ReadFrom(data[:]); err == nil {
+			t.Fatal("invalid packet accepted")
 		}
 	}
 }

@@ -19,7 +19,7 @@ func (Adapter) Client(p config.Proxy) (*protocol.Client, error) {
 	auth := hex.EncodeToString(sum[:]) + "\r\n"
 	dial := func(cmd byte) func(net.Conn, netip.AddrPort) (net.Conn, error) {
 		return func(c net.Conn, dst netip.AddrPort) (net.Conn, error) {
-			w := bufio.NewWriter(c)
+			w := bufio.NewWriterSize(c, 80)
 			w.WriteString(auth)
 			w.WriteByte(cmd)
 			if err := M.SocksaddrSerializer.WriteAddrPort(w, M.SocksaddrFromNetIP(dst)); err != nil {
@@ -30,7 +30,7 @@ func (Adapter) Client(p config.Proxy) (*protocol.Client, error) {
 				return nil, err
 			}
 			if cmd == 3 {
-				return &connected{&packet{c}, dst.String()}, nil
+				return &connected{&packet{Conn: c, reader: bufio.NewReaderSize(c, 512)}, dst.String()}, nil
 			}
 			return c, nil
 		}

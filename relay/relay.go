@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"sync/atomic"
 	"time"
 
 	"mio/accounting"
 	"mio/adapter/ratelimit"
+	"mio/protocol"
 )
 
 type Totals struct{ Upload, Download uint64 }
@@ -48,31 +50,121 @@ func (d direction) sent(n int) {
 	*d.total += uint64(n)
 }
 
+func (d direction) write(ctx context.Context, write func([]byte) (int, error), data []byte) error {
+	if err := d.received(ctx, len(data)); err != nil {
+		return err
+	}
+	n, err := write(data)
+	d.sent(n)
+	if err == nil && n != len(data) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+type chunkSchedule struct {
+	last int64
+	busy bool
+}
+
+func (s *chunkSchedule) active(now int64, small bool) bool {
+	if !small {
+		*s = chunkSchedule{}
+		return false
+	}
+	recent := s.last != 0 && now-s.last < int64(4*time.Millisecond)
+	active := recent || s.busy
+	s.last, s.busy = now, recent
+	return active
+}
+
+func (buffers *Buffers) forwardChunks(ctx context.Context, src protocol.StreamReader, dst net.Conn, d direction) error {
+	buffers.chunkReaders.Add(1)
+	defer buffers.chunkReaders.Add(-1)
+	policy, ok := src.(interface{ YieldAfterChunk(bool) bool })
+	var schedule chunkSchedule
+	var yieldAt int64
+	if ok {
+		yieldAt = int64(16 * runtime.GOMAXPROCS(0))
+	}
+	write := dst.Write
+	for {
+		b, err := src.ReadChunk()
+		if b != nil {
+			var writeErr error
+			data := b.Bytes()
+			if len(data) > 0 {
+				writeErr = d.write(ctx, write, data)
+			}
+			b.Release()
+			if writeErr != nil {
+				return writeErr
+			}
+			if ok && err == nil {
+				small := len(data) > 0 && len(data) <= 2048 && buffers.chunkReaders.Load() >= yieldAt
+				if policy.YieldAfterChunk(schedule.active(d.active.Load(), small)) {
+					runtime.Gosched()
+				}
+			}
+		} else if err == nil {
+			return io.ErrNoProgress
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
 var spliceTCP func(context.Context, *net.TCPConn, *net.TCPConn, direction) (bool, error)
 
+func prepareWrite(to net.Conn, buf []byte, frameSize int) ([]byte, func([]byte) (int, error)) {
+	write := to.Write
+	if w, ok := to.(protocol.StreamWriter); ok {
+		buf, write = w.PrepareWrite(buf)
+	}
+	if frameSize > 0 && frameSize <= len(buf) {
+		buf = buf[:len(buf)-len(buf)%frameSize]
+	}
+	return buf, write
+}
+
+func (buffers *Buffers) writeBuffer(w protocol.BufferedStreamWriter, current, size int, reserve int64) protocol.Buffer {
+	if buffers.spare.Load() < reserve+int64(size-current) {
+		return nil
+	}
+	b := w.WriteBuffer(size)
+	if !buffers.claim(len(b.Bytes())-current, reserve) {
+		b.Release()
+		return nil
+	}
+	return b
+}
+
 func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction, buf []byte, frameSize int) error {
+	if buf == nil {
+		if w, ok := to.(protocol.BufferedStreamWriter); ok {
+			if frame := buffers.writeBuffer(w, Small, medium, buffers.promotionReserve); frame != nil {
+				return buffers.pumpFrames(ctx, from, w, d, frame)
+			}
+		}
+		buf = buffers.download()
+	}
 	defer func() { buffers.release(buf) }()
 	src, _ := from.(*net.TCPConn)
 	dst, plainTCP := to.(*net.TCPConn)
 	direct := spliceTCP != nil && src != nil && plainTCP && frameSize == 0
+	policy, ok := to.(interface{ PreferLargeBuffer() bool })
+	early := ok && policy.PreferLargeBuffer()
 	transferred := 0
+	data, write := prepareWrite(to, buf, frameSize)
 	for {
-		size := len(buf)
-		if frameSize > 0 && frameSize <= size {
-			size -= size % frameSize
-		}
-		n, err := from.Read(buf[:size])
+		n, err := from.Read(data)
 		if n > 0 {
-			if e := d.received(ctx, n); e != nil {
+			if e := d.write(ctx, write, data[:n]); e != nil {
 				return e
-			}
-			written, e := to.Write(buf[:n])
-			d.sent(written)
-			if e != nil {
-				return e
-			}
-			if written != n {
-				return io.ErrShortWrite
 			}
 			if direct && err == nil && n >= Small {
 				direct = false
@@ -84,7 +176,8 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction
 					}
 				}
 			}
-			switch len(buf) {
+			size := len(buf)
+			switch size {
 			case Small:
 				transferred += n
 				if transferred >= Large {
@@ -96,9 +189,54 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction
 					break
 				}
 				transferred = min(512<<10, transferred+n)
-				if transferred >= 512<<10 && n >= len(buf)/2 {
+				if (transferred >= 512<<10 || early && size == medium) && n >= size/2 {
 					buf = buffers.promote(buf)
+					early = false
 					transferred = 0
+				}
+			}
+			if size != len(buf) {
+				data, write = prepareWrite(to, buf, frameSize)
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func (buffers *Buffers) pumpFrames(ctx context.Context, from net.Conn, to protocol.BufferedStreamWriter, d direction, b protocol.Buffer) error {
+	defer func() {
+		buffers.spare.Add(int64(len(b.Bytes()) - Small))
+		b.Release()
+	}()
+	data, write := to.PrepareWrite(b.Bytes())
+	transferred, full := 0, 0
+	large := false
+	for {
+		n, err := from.Read(data)
+		if n > 0 {
+			if e := d.write(ctx, write, data[:n]); e != nil {
+				return e
+			}
+			if !large {
+				transferred = min(512<<10, transferred+n)
+				if n == len(data) {
+					full++
+				} else {
+					full = 0
+				}
+				if full >= 2 || transferred >= 512<<10 && n >= medium/2 {
+					if next := buffers.writeBuffer(to, len(b.Bytes()), Large, 0); next != nil {
+						b.Release()
+						b = next
+						data, write = to.PrepareWrite(b.Bytes())
+						large = true
+					}
+					full, transferred = 0, 0
 				}
 			}
 		}
@@ -118,20 +256,24 @@ func (buffers *Buffers) TCP(ctx context.Context, local, remote net.Conn, c *acco
 func (buffers *Buffers) Transfer(ctx context.Context, local, remote net.Conn, c *accounting.Counter, b *Bandwidth, idle, half time.Duration, frameSize int, total *Totals) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var active atomic.Int64
-	active.Store(time.Now().UnixNano())
+	var upload, download atomic.Int64
+	upload.Store(time.Now().UnixNano())
 	type result struct {
 		dst net.Conn
 		err error
 	}
 	results := make(chan result, 2)
 	go func() {
-		up := direction{&c.Upload, &b.up, &active, &total.Upload}
-		results <- result{remote, buffers.pump(ctx, local, remote, up, take(buffers.small, Small), 0)}
+		up := direction{&c.Upload, &b.up, &upload, &total.Upload}
+		if reader, ok := local.(protocol.StreamReader); ok {
+			results <- result{remote, buffers.forwardChunks(ctx, reader, remote, up)}
+		} else {
+			results <- result{remote, buffers.pump(ctx, local, remote, up, take(buffers.small, Small), 0)}
+		}
 	}()
 	go func() {
-		down := direction{&c.Download, &b.down, &active, &total.Download}
-		results <- result{local, buffers.pump(ctx, remote, local, down, buffers.download(), frameSize)}
+		down := direction{&c.Download, &b.down, &download, &total.Download}
+		results <- result{local, buffers.pump(ctx, remote, local, down, nil, frameSize)}
 	}()
 	timer := time.NewTimer(idle)
 	defer timer.Stop()
@@ -152,7 +294,8 @@ loop:
 			timer.Reset(half)
 		case <-timer.C:
 			if left == 2 {
-				if remaining := idle - time.Since(time.Unix(0, active.Load())); remaining > 0 {
+				last := max(upload.Load(), download.Load())
+				if remaining := idle - time.Since(time.Unix(0, last)); remaining > 0 {
 					timer.Reset(remaining)
 					continue
 				}

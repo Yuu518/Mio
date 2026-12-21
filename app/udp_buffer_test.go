@@ -5,10 +5,12 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"mio/adapter/dnswire/testdns"
 	"mio/config"
 	"mio/protocol"
 	"mio/protocol/builtin"
@@ -114,6 +116,100 @@ func testAssociation(t *testing.T, local protocol.Datagrams) (*Server, *associat
 	a := newAssociation(f, local)
 	t.Cleanup(func() { a.Close() })
 	return s, a
+}
+
+func TestSnellPendingPeers(t *testing.T) {
+	for _, kind := range []string{"snell5", "snell6"} {
+		t.Run(kind, func(t *testing.T) {
+			started, resume := make(chan struct{}, 2), make(chan struct{})
+			cfg, _ := fixture(t, kind)
+			cfg.DNS.Servers = []string{testdns.Serve(t, func(_ string, typ uint16) testdns.Reply {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				select {
+				case <-resume:
+				case <-t.Context().Done():
+				}
+				if typ == testdns.A {
+					return testdns.Reply{Address: "127.0.0.1", TTL: 60}
+				}
+				return testdns.Reply{TTL: 60}
+			})}
+			s, err := Start(cfg, builtin.Lookup)
+			check(t, err)
+			defer s.Close()
+			f, err := s.begin(s.ctx, loopback, netip.MustParseAddr("127.0.0.1"), cfg.Inbounds[0].Users[0].ID, "", nil, "udp")
+			check(t, err)
+			local := &responseSink{packets: make(chan datagram, 64), closed: make(chan struct{})}
+			a := newAssociation(f, local)
+			defer a.Close()
+			first, second := udpEcho(t).String(), udpEcho(t)
+			slow := net.JoinHostPort("slow.example", strconv.Itoa(int(second.Port())))
+			send := func(addr string, value byte) {
+				data := []byte{value}
+				_, err := a.writeTo(data, addr, true)
+				check(t, err)
+				clear(data)
+			}
+			receive := func(addr string, value byte) {
+				select {
+				case packet := <-local.packets:
+					if packet.from != addr || len(packet.data) != 1 || packet.data[0] != value {
+						t.Fatal(packet.from, packet.data)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("stalled UDP peer", addr)
+				}
+			}
+			send(first, 1)
+			receive(first, 1)
+			send(slow, 2)
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("missing DNS request")
+			}
+			send(slow, 3)
+			send(first, 4)
+			receive(first, 4)
+			eventually(t, func() bool { return s.queued.Load() == 512 })
+			close(resume)
+			receive(second.String(), 2)
+			receive(second.String(), 3)
+			check(t, a.Close())
+			if s.queued.Load() != 0 || s.sockets.Load() != 0 || len(a.pending) != 0 || a.counter.Upload.Load() != 4 || a.counter.Download.Load() != 4 {
+				t.Fatal("pending UDP packets not accounted or released")
+			}
+		})
+	}
+}
+
+func TestSnellPendingCancellation(t *testing.T) {
+	local := &responseSink{packets: make(chan datagram), closed: make(chan struct{})}
+	s, a := testAssociation(t, local)
+	a.a.owner.bandwidth.Update(1, 0)
+	check(t, a.a.owner.bandwidth.Wait(a.ctx, true, relay.Large))
+	addr := udpEcho(t).String()
+	_, err := a.writeTo(make([]byte, 1200), addr, true)
+	check(t, err)
+	eventually(t, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.peers[addr] != nil && len(a.pending[addr]) == 0
+	})
+	for range maxPendingPackets {
+		_, err = a.writeTo([]byte{1}, addr, true)
+		check(t, err)
+	}
+	if _, err = a.writeTo([]byte{1}, addr, true); err == nil || s.queued.Load() != 1536+maxPendingPackets*256 {
+		t.Fatal("missing pending queue limit", err, s.queued.Load())
+	}
+	check(t, a.Close())
+	if s.queued.Load() != 0 || s.sockets.Load() != 0 || len(a.pending) != 0 || a.counter.Upload.Load() != 0 {
+		t.Fatal("cancelled pending requests retained resources or counted traffic")
+	}
 }
 
 func TestUDPDirectBurst(t *testing.T) {

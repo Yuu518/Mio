@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 
+	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
@@ -16,17 +18,31 @@ import (
 	"mio/protocol/singbridge"
 )
 
-type packetService interface {
-	NewPacket(context.Context, N.PacketConn, *buf.Buffer, M.Metadata) error
+type packetBuffer interface {
+	protocol.Buffer
+	RawCap() int
 }
 
 type input struct {
-	data   *buf.Buffer
+	data   packetBuffer
 	target string
 }
 
 type inbox struct {
 	packets chan input
+	queued  atomic.Int64
+}
+
+func newInbox() inbox {
+	return inbox{packets: make(chan input, 128)}
+}
+
+func (q *inbox) reserve(size int) bool {
+	if len(q.packets) == cap(q.packets) || q.queued.Load()+int64(size) > 256<<10 {
+		return false
+	}
+	q.queued.Add(int64(size))
+	return true
 }
 
 type queue struct {
@@ -77,6 +93,7 @@ func (q *inbox) ReadDatagram() (protocol.DatagramBuffer, string, error) {
 	if !ok {
 		return nil, "", net.ErrClosed
 	}
+	q.queued.Add(-int64(v.data.RawCap()))
 	return v.data, v.target, nil
 }
 func (q *inbox) ReadFrom(p []byte) (int, string, error) {
@@ -93,6 +110,7 @@ func (q *inbox) ReadFrom(p []byte) (int, string, error) {
 
 func (q *inbox) drain() {
 	for pkt := range q.packets {
+		q.queued.Add(-int64(pkt.data.RawCap()))
 		pkt.data.Release()
 	}
 }
@@ -109,7 +127,7 @@ func (q *queue) read() {
 		if err != nil {
 			return
 		}
-		if len(q.packets) < cap(q.packets) {
+		if q.reserve(n) {
 			b := buf.NewSize(n)
 			b.Write(data[:n])
 			q.packets <- input{b, addr}
@@ -125,7 +143,7 @@ func (q *queue) readPackets(w N.PacketReadWaiter) {
 		if err != nil {
 			return
 		}
-		if len(q.packets) == cap(q.packets) {
+		if !q.reserve(b.RawCap()) {
 			b.Release()
 			continue
 		}
@@ -138,7 +156,8 @@ func (q *queue) readPackets(w N.PacketReadWaiter) {
 
 type dispatcher struct {
 	gate    sync.Mutex
-	service packetService
+	service N.UDPHandler
+	single  int64
 }
 type parentKey struct{}
 
@@ -149,7 +168,7 @@ func (d *dispatcher) handler(h protocol.Handle) singbridge.Handler {
 		if !ok {
 			return handle(ctx, id, src, local)
 		}
-		q := &queue{Datagrams: local, inbox: inbox{make(chan input, 4)}}
+		q := &queue{Datagrams: local, inbox: newInbox()}
 		q.close = sync.OnceFunc(func() {
 			d.gate.Lock()
 			local.Close()
@@ -167,6 +186,9 @@ func (d *dispatcher) handler(h protocol.Handle) singbridge.Handler {
 
 func (d *dispatcher) packet(ctx context.Context, pc net.PacketConn) protocol.PacketHandler {
 	parent := context.WithValue(context.WithoutCancel(ctx), parentKey{}, ctx)
+	if d.single != 0 {
+		parent = auth.ContextWithUser(parent, d.single)
+	}
 	conn := bufio.NewPacketConn(pc)
 	return func(src netip.AddrPort, data []byte) error {
 		b := buf.NewSize(len(data))

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mio/accounting"
+	"mio/protocol"
 	"mio/testutil"
 )
 
@@ -60,6 +61,68 @@ func TestShutdownAndIdle(t *testing.T) {
 		a.Close()
 		d.Close()
 	}
+}
+
+func TestChunkSchedule(t *testing.T) {
+	var schedule chunkSchedule
+	now := time.Second
+	for i, step := range []struct {
+		gap           time.Duration
+		small, active bool
+	}{
+		{0, true, false},
+		{time.Millisecond, true, true},
+		{4 * time.Millisecond, true, true},
+		{4 * time.Millisecond, true, false},
+		{time.Millisecond, true, true},
+		{time.Millisecond, false, false},
+		{time.Millisecond, true, false},
+		{time.Millisecond, true, true},
+	} {
+		now += step.gap
+		if got := schedule.active(int64(now), step.small); got != step.active {
+			t.Fatalf("step %d: active = %t", i, got)
+		}
+	}
+}
+
+func TestTransferActivity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		buffers, err := NewBuffers(1, 1<<20, 1<<18)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, b := net.Pipe()
+		c, d := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		defer c.Close()
+		defer d.Close()
+		done := make(chan error, 1)
+		go func() {
+			done <- buffers.TCP(t.Context(), b, c, &accounting.Counter{}, &Bandwidth{}, time.Minute, time.Second)
+		}()
+		go io.Copy(io.Discard, a)
+		go io.Copy(io.Discard, d)
+		synctest.Wait()
+		for _, peer := range []net.Conn{a, d, a, d} {
+			time.Sleep(40 * time.Second)
+			if _, err := peer.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != context.DeadlineExceeded {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("idle transfer did not stop")
+		}
+	})
 }
 
 func TestBufferBudget(t *testing.T) {
@@ -205,6 +268,56 @@ type sizedConn struct {
 	left, largest, writes int
 }
 
+type chunkSource struct {
+	data     []byte
+	released int
+}
+
+func (s *chunkSource) Bytes() []byte { return s.data }
+func (s *chunkSource) Release()      { s.released++ }
+func (s *chunkSource) ReadChunk() (protocol.Buffer, error) {
+	return s, io.EOF
+}
+
+type shortWriter struct{ net.Conn }
+
+func (shortWriter) Write(data []byte) (int, error) { return len(data) - 1, nil }
+
+func TestChunkAccounting(t *testing.T) {
+	for _, tc := range []struct {
+		dst  net.Conn
+		want uint64
+		err  error
+	}{{new(sizedConn), 16384, nil}, {shortWriter{}, 16383, io.ErrShortWrite}} {
+		var count atomic.Uint64
+		var active atomic.Int64
+		var bw Bandwidth
+		up := direction{&count, &bw.up, &active, new(uint64)}
+		source := &chunkSource{data: make([]byte, 16384)}
+		var buffers Buffers
+		err := buffers.forwardChunks(t.Context(), source, tc.dst, up)
+		if err != tc.err || count.Load() != tc.want || *up.total != tc.want || source.released != 1 || buffers.chunkReaders.Load() != 0 {
+			t.Fatal(err, count.Load(), *up.total, source.released)
+		}
+	}
+}
+
+func TestChunkCanceledWhileLimited(t *testing.T) {
+	var count atomic.Uint64
+	var active atomic.Int64
+	var bw Bandwidth
+	bw.Update(1, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	up := direction{&count, &bw.up, &active, new(uint64)}
+	source := &chunkSource{data: make([]byte, 128)}
+	dst := new(sizedConn)
+	err := new(Buffers).forwardChunks(ctx, source, dst, up)
+	if err != context.Canceled || dst.writes != 0 || count.Load() != 0 || *up.total != 0 || source.released != 1 {
+		t.Fatal(err, dst.writes, count.Load(), *up.total, source.released)
+	}
+}
+
 func (c *sizedConn) Read(data []byte) (int, error) {
 	if c.left == 0 {
 		return 0, io.EOF
@@ -238,6 +351,78 @@ func TestInitialDownloadSize(t *testing.T) {
 		}
 		if dst.writes != tc.writes || count.Load() != Bulk || b.spare.Load() != int64(tc.extra) {
 			t.Fatal(tc, dst.writes, count.Load(), b.spare.Load())
+		}
+	}
+}
+
+type largeBufferConn struct{ sizedConn }
+
+type framedConn struct {
+	sizedConn
+	sizes    []int
+	released int
+}
+
+type relayFrame struct {
+	owner *framedConn
+	data  []byte
+}
+
+func (f *relayFrame) Bytes() []byte { return f.data }
+func (f *relayFrame) Release()      { f.owner.released++ }
+
+func (c *framedConn) WriteBuffer(size int) protocol.Buffer {
+	c.sizes = append(c.sizes, size)
+	return &relayFrame{c, make([]byte, size)}
+}
+
+func (c *framedConn) PrepareWrite(p []byte) ([]byte, func([]byte) (int, error)) {
+	return p, c.Write
+}
+
+func TestFramedDownloadBudget(t *testing.T) {
+	for _, tc := range []struct{ extra, payload, largest, frames int }{
+		{0, 2 * Large, Small, 0},
+		{2 * (medium - Small), 3 * Large, medium, 1},
+		{Bulk, medium + 1, medium, 1},
+		{Bulk, 2 * Large, Large, 2},
+	} {
+		b, err := NewBuffers(1, int64(2*Small+tc.extra), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var active atomic.Int64
+		var count atomic.Uint64
+		var bw Bandwidth
+		down := direction{&count, &bw.down, &active, new(uint64)}
+		dst := new(framedConn)
+		if err = b.pump(t.Context(), &sizedConn{left: tc.payload}, dst, down, nil, 65535); err != nil {
+			t.Fatal(err)
+		}
+		if dst.largest != tc.largest || len(dst.sizes) != tc.frames || dst.released != tc.frames || b.spare.Load() != int64(tc.extra) || int(count.Load()) != tc.payload {
+			t.Fatal(tc, dst.largest, dst.sizes, dst.released, b.spare.Load(), count.Load())
+		}
+	}
+}
+
+func (*largeBufferConn) PreferLargeBuffer() bool { return true }
+
+func TestEarlyBufferPromotion(t *testing.T) {
+	for _, tc := range []struct{ extra, largest int }{{Bulk, Large}, {2 * (medium - Small), medium}, {0, Small}} {
+		b, err := NewBuffers(1, int64(2*Small+tc.extra), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var count atomic.Uint64
+		var active atomic.Int64
+		var bw Bandwidth
+		dst := new(largeBufferConn)
+		down := direction{&count, &bw.down, &active, new(uint64)}
+		if err = b.pump(t.Context(), &sizedConn{left: Bulk}, dst, down, b.download(), 0); err != nil {
+			t.Fatal(err)
+		}
+		if dst.largest != tc.largest || count.Load() != Bulk || b.spare.Load() != int64(tc.extra) {
+			t.Fatal(tc, dst.largest, count.Load(), b.spare.Load())
 		}
 	}
 }

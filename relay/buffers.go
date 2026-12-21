@@ -18,6 +18,7 @@ type Buffers struct {
 	promotionReserve           int64
 	packets                    [16]PacketPool
 	next                       atomic.Uint32
+	chunkReaders               atomic.Int64
 }
 
 func NewBuffers(streams int, budget, idle int64) (*Buffers, error) {
