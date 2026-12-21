@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const grouped = `panels:
@@ -13,7 +14,7 @@ const grouped = `panels:
       version: 2
       url: https://example.org
       token: test-group-token
-    sync: {mode: auto}
+    sync: {pull-interval: 30s, max-stale: 2h}
     user-policy: {enforce-device-limit: true}
     snapshot: {enabled: true}
 `
@@ -34,7 +35,7 @@ func TestPanelNodes(t *testing.T) {
 		if p.Name != []string{"ss2022-1", "main-2", "main-8"}[i] || p.Group != "main" || p.NodeID != []int64{1, 2, 8}[i] || p.Mode != "node" {
 			t.Fatalf("invalid identity at index %d", i)
 		}
-		if p.URL != "https://example.org" || p.Token != "test-group-token" || p.Sync != "auto" || p.DeviceLimit == nil || !*p.DeviceLimit || p.Snapshot.Enabled == nil || !*p.Snapshot.Enabled {
+		if p.URL != "https://example.org" || p.Token != "test-group-token" || p.Pull != 30*time.Second || p.MaxStale != 2*time.Hour || p.AutoPull || p.DeviceLimit == nil || !*p.DeviceLimit || p.Snapshot.Enabled == nil || !*p.Snapshot.Enabled {
 			t.Fatal("shared settings missing")
 		}
 		if len(p.Protocols) != 1 || p.Protocols[0] != p.Protocol || p.Protocol != []string{"shadowsocks", "snell", "trojan"}[i] {

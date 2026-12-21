@@ -91,7 +91,8 @@ func (s *Service) Sync(c *xboard.Client, archive *xboard.Archive, cached map[int
 		store()
 	}
 	events := make(chan xboard.Event, 8)
-	if c.Panel.Version == 2 && c.Panel.Sync != "" && c.Panel.Sync != "poll" {
+	slog.Info("panel.sync_mode", "name", c.Panel.Name, "mode", "poll")
+	if c.Panel.Version == 2 {
 		s.Workers.Go(func() { c.Watch(s.Context, events) })
 	}
 	refresh := time.NewTicker(c.Panel.Pull)
@@ -217,11 +218,13 @@ func (s *Service) Sync(c *xboard.Client, archive *xboard.Archive, cached map[int
 				continue
 			}
 			if event.Kind == "disconnected" {
+				slog.Info("panel.sync_mode", "name", c.Panel.Name, "mode", "poll")
 				for id, snap := range snapshots {
 					s.RemoteDevices(c.Name(id), snap.Inbound.Listen, nil)
 				}
 			}
 			if event.Kind == "auth.success" {
+				slog.Info("panel.sync_mode", "name", c.Panel.Name, "mode", event.Mode)
 				var sessions map[int64][]Device
 				if xboard.Enabled(c.Panel.Report.Devices) {
 					sessions = s.Sessions(c, snapshots)
@@ -236,7 +239,7 @@ func (s *Service) Sync(c *xboard.Client, archive *xboard.Archive, cached map[int
 					}
 				}
 			}
-			if event.Kind == "sync.user.delta" && c.Panel.Sync == "delta" && snap != nil {
+			if event.Kind == "sync.user.delta" && event.Mode == "delta" && snap != nil {
 				changed, err := c.Delta(event, snap, s.Config.Limits.Users)
 				if err == nil && s.Publish(c, c.Name(id), changed, expiresAt(last[id], c.Panel.MaxStale)) == nil {
 					if !changed.Same(snap) {

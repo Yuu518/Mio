@@ -17,8 +17,6 @@ panels:
     nodes:
       - id: 12
         protocol: snell
-    sync:
-      mode: poll
 ```
 
 ## 令牌认证

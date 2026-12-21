@@ -79,7 +79,6 @@ func testOfflineRestart(t *testing.T, credentials string) {
       url: %s
       %s
     nodes: [{id: 42, protocol: snell, name: main}]
-    sync: {mode: poll}
 `, panel.URL, credentials)), dir)
 	check(t, err)
 	c.Panels[0].Pull = 70 * time.Millisecond

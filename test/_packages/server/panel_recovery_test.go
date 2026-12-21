@@ -51,7 +51,6 @@ func recoveryPanel(t *testing.T, handle func(http.ResponseWriter, *http.Request)
     api: {version: 2, url: %s, token-file: token}
     machine-id: 7
     permissions: {ports: [%d]}
-    sync: {mode: poll}
     report: {machine-status: false, node-metrics: false, node-status: false}
 `, panel.URL, port)), dir)
 	check(t, err)
@@ -129,7 +128,7 @@ func TestGroupedPanelOfflineUpgrade(t *testing.T) {
 	check(t, ss.Close())
 	check(t, snell.Close())
 	const header = "state: {path: data/state.db}\npanels:\n"
-	shared := fmt.Sprintf("    api: {version: 2, url: %s, token: local-test}\n    sync: {mode: poll}\n    user-policy: {rate-limit-scope: panel-user}\n", panel.URL)
+	shared := fmt.Sprintf("    api: {version: 2, url: %s, token: local-test}\n    user-policy: {rate-limit-scope: panel-user}\n", panel.URL)
 	separate := header + "  - name: ss2022\n" + shared + "    nodes: [{id: 1, protocol: shadowsocks}]\n  - name: snell\n" + shared + "    nodes: [{id: 2, protocol: snell}]\n"
 	grouped := header + "  - name: main\n" + shared + `    nodes:
       - {id: 2, name: snell-2, protocol: snell}

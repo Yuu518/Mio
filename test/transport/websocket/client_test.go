@@ -42,6 +42,9 @@ func TestLegacyWebSocketNegotiation(t *testing.T) {
 			fmt.Fprintf(w, `{"websocket":{"enabled":true,"ws_url":"%s/ws?token=stale"}}`, url)
 			return
 		}
+		if q.Get("sync_mode") != "notify" {
+			t.Error("expected notification mode")
+		}
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			t.Error(err)
@@ -56,7 +59,7 @@ func TestLegacyWebSocketNegotiation(t *testing.T) {
 	}))
 	defer srv.Close()
 	url = strings.Replace(srv.URL, "http", "ws", 1)
-	c, err := xboard.New(option.Panel{URL: srv.URL, Token: "old+token", Version: 2, NodeID: 7, Mode: "node", Sync: "auto", Timeout: time.Second})
+	c, err := xboard.New(option.Panel{URL: srv.URL, Token: "old+token", Version: 2, NodeID: 7, Mode: "node", Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +70,7 @@ func TestLegacyWebSocketNegotiation(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	select {
 	case e := <-events:
-		if e.Kind != "auth.success" || e.ID != 7 || !c.Current(e) {
+		if e.Kind != "auth.success" || e.Mode != "notify" || e.ID != 7 || !c.Current(e) {
 			t.Fatal("legacy authentication failed")
 		}
 	case <-ctx.Done():
@@ -127,7 +130,7 @@ func TestWebSocketSynchronization(t *testing.T) {
 	if err := os.WriteFile(path, []byte("test-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := xboard.New(option.Panel{URL: srv.URL, TokenFile: path, Version: 2, MachineID: 7, Mode: "machine", Sync: "delta", Timeout: time.Second})
+	c, err := xboard.New(option.Panel{URL: srv.URL, TokenFile: path, Version: 2, MachineID: 7, Mode: "machine", Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +145,7 @@ func TestWebSocketSynchronization(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("missing event", kind)
 		case e := <-events:
-			if e.Kind != kind {
+			if e.Kind != kind || e.Mode != "delta" {
 				t.Fatal(e.Kind)
 			}
 			if kind == "sync.user.delta" {

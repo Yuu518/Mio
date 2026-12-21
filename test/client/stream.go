@@ -28,6 +28,26 @@ func WebSocket(ctx context.Context, raw net.Conn, url string) (net.Conn, error) 
 	return websocket.NetConn(ctx, c, websocket.MessageBinary), nil
 }
 
+func WebSocketEvents(ctx context.Context, w http.ResponseWriter, r *http.Request, done <-chan struct{}, events ...string) error {
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return err
+	}
+	defer c.CloseNow()
+	for _, event := range events {
+		if err := c.Write(ctx, websocket.MessageText, []byte(event)); err != nil {
+			return err
+		}
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+	return nil
+}
+
 func VMess(raw net.Conn, dst netip.AddrPort, key string) (net.Conn, error) {
 	c, err := vmess.NewClient(key, "aes-128-gcm", 0)
 	if err != nil {

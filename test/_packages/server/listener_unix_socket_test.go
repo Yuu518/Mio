@@ -50,7 +50,6 @@ func TestUnixPanel(t *testing.T) {
 	cfg, err := option.Decode([]byte(fmt.Sprintf(`panels:
   - name: demo
     api: {version: 2, token: local-test, url: %s}
-    sync: {mode: poll}
     nodes:
       - id: 8
         protocol: trojan

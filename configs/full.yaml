@@ -21,7 +21,6 @@ panels:
       timeout: 10s
     machine-id: 1
     sync:
-      mode: auto
       max-stale: 6h
     report:
       traffic: true
@@ -71,7 +70,6 @@ panels:
       unix-socket-dir: /run/mio
       websocket-host: ws.example.com
     sync:
-      mode: delta
       pull-interval: 60s
       max-stale: 6h
     report:
@@ -96,8 +94,6 @@ panels:
     nodes:
       - id: 12
         protocol: snell
-    sync:
-      mode: poll
 
 inbounds:
   - name: local-vless

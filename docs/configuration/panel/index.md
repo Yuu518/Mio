@@ -20,8 +20,6 @@ panels:
       url: https://panel.example.com
       token-file: secrets/xboard-machine
     machine-id: 1
-    sync:
-      mode: auto
 ```
 
 ## 指定节点
@@ -95,7 +93,7 @@ panels:
 | --- | --- |
 | [`permissions`](permissions.md) | 限制协议、端口、路由和外部插件 |
 | [`node-tls`](tls.md) | 指定本地证书或授权证书生成 |
-| [`sync`](sync.md) | 轮询、通知、增量同步和离线期限 |
+| [`sync`](sync.md) | 自动协商、拉取周期和离线期限 |
 | [`snapshot`](sync.md#snapshot) | 保存节点和用户供重启恢复 |
 | [`report`](report.md) | 流量、在线用户和节点状态 |
 | [`user-policy`](report.md#user-policy) | 共享带宽和设备限制 |

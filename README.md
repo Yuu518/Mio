@@ -158,8 +158,6 @@ panels:
     api:
       url: https://panel.example.com
       token: "REPLACE_WITH_XBOARD_SERVER_TOKEN"
-    sync:
-      mode: auto
     nodes:
       - {id: 1, protocol: shadowsocks}
       - {id: 2, protocol: snell}
@@ -175,7 +173,7 @@ panels:
 
 Mio 自动识别旧版 UUID 和[独立协议凭据](docs/configuration/panel/compatibility.md#独立协议凭据)。[切换凭据格式](docs/configuration/panel/compatibility.md#迁移)时需要全量同步。用户凭据或 SS2022 机器密钥发生变化时，受影响的用户需要刷新订阅。
 
-V2 机器模式从面板拉取成员，共享机器凭据和控制连接。只接入一个节点时，在 `nodes` 中保留一项，使用服务端令牌。`nodes` 和 `machine-id` 互斥。生产接入需要 HTTPS。支持 HTTP 条件拉取、WebSocket 通知或增量同步。
+V2 机器模式从面板拉取成员，共享机器凭据和控制连接。只接入一个节点时，在 `nodes` 中保留一项，使用服务端令牌。`nodes` 和 `machine-id` 互斥。生产接入需要 HTTPS。V2 [自动协商同步方式](docs/configuration/panel/sync.md#自动协商)，优先使用 WebSocket 用户增量，不支持时接收变更通知。HTTP 定期拉取始终运行，V1 仅使用 HTTP。
 
 [REALITY、XHTTP、mKCP 和 Shadowsocks 插件](docs/configuration/panel/compatibility.md#传输映射) · [VLESS 额外解密](docs/configuration/inbound/vless.md#decryption-file) · [面板自定义出口](docs/configuration/panel/outbound.md)
 

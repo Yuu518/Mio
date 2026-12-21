@@ -254,7 +254,6 @@ panels:
   - name: machine
     api: {url: https://example.org, token: test}
     machine-id: 1
-    sync: {mode: auto}
   - name: legacy
     api: {version: 1, url: https://example.org, token: test}
     nodes: [{id: 1, protocol: trojan}]
@@ -299,6 +298,9 @@ func TestRemovedOptions(t *testing.T) {
 		{"outbounds: [{type: direct}]", "outbounds[0].type"},
 		{panel + "type: xboard}]", "panels[0].type"},
 		{panel + "sync: {mode: notify}}]", "panels[0].sync.mode"},
+		{panel + "sync: {mode: auto}}]", "panels[0].sync.mode"},
+		{panel + "sync: {mode: delta}}]", "panels[0].sync.mode"},
+		{panel + "sync: {mode: poll}}]", "panels[0].sync.mode"},
 		{panel + "sync: {reconnect: {initial-delay: 2s}}}]", "panels[0].sync.reconnect"},
 		{panel + "permissions: {plugins: {demo: {name: demo}}}}]", "panels[0].permissions.plugins.demo.name"},
 		{strings.Replace(panel, "api: {", "api: {version: 0, ", 1) + "}]", "panels[0].api.version"},

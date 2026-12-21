@@ -11,16 +11,21 @@ import (
 type Conn struct{ c *websocket.Conn }
 
 func Dial(ctx context.Context, url, token string, client *http.Client) (*Conn, error) {
+	c, _, err := DialResponse(ctx, url, token, client)
+	return c, err
+}
+
+func DialResponse(ctx context.Context, url, token string, client *http.Client) (*Conn, *http.Response, error) {
 	options := &websocket.DialOptions{HTTPClient: client}
 	if token != "" {
 		options.HTTPHeader = http.Header{"Authorization": []string{"Bearer " + token}}
 	}
-	c, _, err := websocket.Dial(ctx, url, options)
+	c, resp, err := websocket.Dial(ctx, url, options)
 	if err != nil {
-		return nil, err
+		return nil, resp, err
 	}
 	c.SetReadLimit(32 << 20)
-	return &Conn{c}, nil
+	return &Conn{c}, resp, nil
 }
 func (c *Conn) Read(ctx context.Context) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)

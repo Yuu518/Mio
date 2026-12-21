@@ -195,9 +195,17 @@ func BenchmarkSaveOneUser(b *testing.B) {
 }
 
 func TestSnapshotSyncMigration(t *testing.T) {
+	for _, mode := range []string{"", "poll", "notify", "auto", "delta"} {
+		for _, jitter := range []float64{0, 0.2} {
+			t.Run(fmt.Sprintf("%s/%g", mode, jitter), func(t *testing.T) { testSnapshotSyncMigration(t, mode, jitter) })
+		}
+	}
+}
+
+func testSnapshotSyncMigration(t *testing.T, mode string, jitter float64) {
 	c, initial := setupArchive(t)
-	c.Panel.Sync = "notify"
-	c.Panel.Retry = option.PanelRetry{Initial: 2 * time.Second, Max: 2 * time.Minute}
+	c.Panel.LegacySync = mode
+	c.Panel.Retry = option.PanelRetry{Initial: 2 * time.Second, Max: 2 * time.Minute, Jitter: jitter}
 	open := func() *Archive {
 		t.Helper()
 		a, err := c.Archive(initial.db)
@@ -214,7 +222,7 @@ func TestSnapshotSyncMigration(t *testing.T) {
 	if err := old.Save(map[int64]Saved{7: {Snapshot: snap, Updated: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
-	c.Panel.Sync = "auto"
+	c.Panel.LegacySync = ""
 	c.Panel.Retry.Jitter = 0.2
 	current := open()
 	items, err := current.Load(0)

@@ -86,7 +86,7 @@ Mio 只在启动时读取主配置。修改 YAML 或本地入站的用户凭据�
 
 证书和规则集分别更新。读取或校验失败时继续使用上一版，后续检查会重试。替换这些文件不会加载其他配置改动。
 
-[XBoard 同步](panel/sync.md)仍按面板的同步模式运行。面板下发的节点、用户和策略可继续更新。修改本地 `panels` 配置需要重启。
+Mio 会与 XBoard [自动协商同步方式](panel/sync.md#自动协商)。面板下发的节点、用户和策略可继续更新。修改本地 `panels` 配置需要重启。
 
 ## 迁移配置
 
@@ -100,7 +100,7 @@ Mio 只在启动时读取主配置。修改 YAML 或本地入站的用户凭据�
 | `dns.cache.prefetch` 对象 | 改为 `prefetch: true` 或 `false`，沿用原 `enabled` 值。移除 `remaining-ttl-ratio`、`jitter` 和 `retry-interval` |
 | `dns.cache.optimistic.retry-interval` | 删除，保留 `enabled` 和 `max-stale` |
 | `panels[].type: xboard` | 删除。`api.version` 默认为 `2`，V1 继续填写 `1` |
-| `sync.reconnect`、`sync.mode: notify` | 删除重连参数，原 `notify` 改为 `auto`。保留原有拉取和上报周期，升级前核对[离线快照兼容性](panel/sync.md#snapshot) |
+| `sync.mode`、`sync.reconnect` | 删除这两个字段。如果 `sync` 下没有其他字段，删除整个 `sync`。V2 原来使用 `poll` 或省略模式时，升级后也会[自动协商 WebSocket](panel/sync.md#自动协商)。保留原有拉取和上报周期，升级前核对[离线快照兼容性](panel/sync.md#snapshot) |
 | `permissions.plugins.<插件名>.name` | 删除，插件名取自映射键。本地入站的 `plugin.name` 仍需填写 |
 | `outbounds[].type: direct` | 删除，保留 `name` 和 `bind-address`。规则集仍需指定 `type` |
 | `multiplex.protocol` | 删除，服务端自动识别复用协议 |

@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"mio/common/kv"
 	"mio/option"
 	"mio/service/accounting"
+	"mio/test/client"
 	"mio/test/testutil"
 )
 
@@ -265,5 +268,88 @@ func TestTidalab(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.Close()
+	}
+}
+
+func TestWebSocketCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		unsupported bool
+	}{
+		{"unsupported", 200, `{"websocket":{"enabled":true,"ws_url":"ws://%s/ws","sync_modes":["poll"]}}`, true},
+		{"disabled", 200, `{"websocket":{"enabled":false,"reason":"disabled"}}`, true},
+		{"unavailable", 200, `{"websocket":{"enabled":false,"reason":"unavailable"}}`, false},
+		{"missing", 404, "", true},
+		{"forbidden", 403, "", false},
+		{"temporary", 503, "", false},
+		{"unapproved", 200, `{"websocket":{"enabled":true,"ws_url":"ws://example.org/ws"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := fixturePanel(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, strings.Replace(tc.body, "%s", r.Host, 1))
+			})
+			c, err := New(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			events := make(chan Event, 4)
+			err = c.listen(t.Context(), events)
+			if err == nil || (err == errNoWebSocket) != tc.unsupported || len(events) != 0 {
+				t.Fatalf("unexpected capability result: %v, events %d", err, len(events))
+			}
+		})
+	}
+}
+
+func TestWebSocketModeRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		retry  bool
+	}{
+		{"mode", 0, `{"event":"error","data":{"code":"unsupported_sync_mode"}}`, true},
+		{"authentication", 0, `{"event":"error","data":{"message":"invalid token"}}`, false},
+		{"identity", 0, `{"event":"auth.success","data":{"node_id":8}}`, false},
+		{"forbidden", 403, `{"code":"unsupported_sync_mode"}`, false},
+		{"credentials", 422, `{"errors":{"token":["invalid"],"sync_mode":["invalid"]}}`, false},
+		{"temporary", 503, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var retried atomic.Bool
+			p := fixturePanel(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v2/server/handshake" {
+					fmt.Fprintf(w, `{"websocket":{"enabled":true,"ws_url":"ws://%s/ws","sync_modes":["delta","notify"]}}`, r.Host)
+					return
+				}
+				if r.URL.Query().Get("sync_mode") == "notify" {
+					retried.Store(true)
+					w.WriteHeader(409)
+					return
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+					return
+				}
+				if err := testclient.WebSocketEvents(t.Context(), w, r, nil, tc.body); err != nil {
+					t.Error(err)
+				}
+			})
+			c, err := New(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			events := make(chan Event, 4)
+			err = c.listen(t.Context(), events)
+			if err == nil || len(events) != 0 || retried.Load() != tc.retry {
+				t.Fatalf("unexpected session: %v, events %d, retried %t", err, len(events), retried.Load())
+			}
+		})
 	}
 }

@@ -30,25 +30,25 @@ type Panel struct {
 	AutoPull         bool
 	AutoPush         bool
 
-	Name      string
-	Enabled   *bool
-	Type      string
-	Mode      string
-	Version   int
-	URL       string
-	NodeID    int64
-	MachineID int64
-	Protocol  string
-	Protocols []string
-	Ports     []uint16
-	Token     string `json:"-"`
-	TokenFile string
-	Sync      string
-	Pull      time.Duration
-	Push      time.Duration
-	Timeout   time.Duration
-	MaxStale  time.Duration
-	TLS       *TLS
+	Name       string
+	Enabled    *bool
+	Type       string
+	Mode       string
+	Version    int
+	URL        string
+	NodeID     int64
+	MachineID  int64
+	Protocol   string
+	Protocols  []string
+	Ports      []uint16
+	Token      string `json:"-"`
+	TokenFile  string
+	LegacySync string `json:"Sync"`
+	Pull       time.Duration
+	Push       time.Duration
+	Timeout    time.Duration
+	MaxStale   time.Duration
+	TLS        *TLS
 }
 
 type PanelSnapshot struct {
@@ -112,7 +112,6 @@ type panelOptions struct {
 		WSHost         string                 `yaml:"websocket-host"`
 	} `yaml:"permissions"`
 	Sync struct {
-		Mode     string        `yaml:"mode"`
 		Pull     time.Duration `yaml:"pull-interval"`
 		MaxStale time.Duration `yaml:"max-stale"`
 	} `yaml:"sync"`
@@ -157,7 +156,7 @@ func (o panelOptions) panel() Panel {
 		Protocols: p.Protocols, Ports: p.Ports, RealityTargets: p.RealityTargets, Plugins: plugins,
 		WSHost: p.WSHost, UnixDir: p.UnixDir, AllowRoutes: p.AcceptRoutes,
 		AllowedOutbounds: p.LocalOutbounds, AllowCustom: p.AcceptCustom,
-		Sync: o.Sync.Mode, Pull: o.Sync.Pull, MaxStale: o.Sync.MaxStale,
+		Pull: o.Sync.Pull, MaxStale: o.Sync.MaxStale,
 		Push: o.Report.Interval, Report: o.Report.PanelReport,
 		RateScope: o.UserPolicy.RateScope, DeviceLimit: o.UserPolicy.DeviceLimit,
 	}
@@ -248,15 +247,9 @@ func (p *Panel) prepare(machine bool) error {
 	if p.Version != 1 && p.Version != 2 {
 		return errors.New("api.version: expected 1 or 2")
 	}
-	if p.Sync != "" && p.Sync != "poll" && p.Sync != "auto" && p.Sync != "delta" {
-		return errors.New("sync.mode: expected poll, auto or delta")
-	}
 	if p.Version == 1 {
 		if machine {
 			return errors.New("machine-id: requires api.version 2")
-		}
-		if p.Sync != "" && p.Sync != "poll" {
-			return errors.New("sync.mode: XBoard V1 requires poll")
 		}
 		if p.Variant == "" {
 			p.Variant = "uniproxy"

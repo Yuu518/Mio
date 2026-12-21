@@ -51,6 +51,10 @@ func TestXBoardMachine(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
+		if r.URL.Path == "/api/v2/server/handshake" {
+			fmt.Fprint(w, `{"websocket":{"enabled":false,"reason":"disabled"}}`)
+			return
+		}
 		if r.URL.Path != "/api/v2/server/machine/nodes" && r.URL.Query().Get("node_id") != "42" {
 			t.Error("missing node identity")
 		}
@@ -116,7 +120,6 @@ func TestXBoardMachine(t *testing.T) {
     api: {version: 2, url: %s, token-file: token}
     machine-id: 7
     permissions: {protocols: [snell], ports: [%d]}
-    sync: {mode: poll}
 `, panel.URL, port)), dir)
 	check(t, err)
 	c.Panels[0].Push = 100 * time.Millisecond
@@ -162,4 +165,73 @@ func TestXBoardMachine(t *testing.T) {
 	if _, err = conn.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
 		t.Fatal("revoked connection remained open")
 	}
+}
+
+func TestPanelSyncNegotiation(t *testing.T) {
+	spare, err := net.Listen("tcp", loopback)
+	check(t, err)
+	addr := spare.Addr().String()
+	port := spare.Addr().(*net.TCPAddr).Port
+	check(t, spare.Close())
+	var handshakes, pulls, attempts atomic.Int32
+	done := make(chan struct{})
+	defer close(done)
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/server/config":
+			fmt.Fprintf(w, `{"node_config":{"protocol":"vmess","listen_ip":"127.0.0.1","server_port":%d},"capabilities":{"report_ack":true,"report_parts":true}}`, port)
+		case "/api/v2/server/user":
+			pulls.Add(1)
+			fmt.Fprintf(w, `{"credential_protocol":"vmess","users":[{"id":7,"revision":1,"credential":{"uuid":"%s"}}]}`, testUUID)
+		case "/api/v2/server/handshake":
+			if handshakes.Add(1) == 1 {
+				fmt.Fprint(w, `{"websocket":{"enabled":false,"reason":"unavailable"}}`)
+				return
+			}
+			fmt.Fprintf(w, `{"websocket":{"enabled":true,"ws_url":"ws://%s/ws","sync_modes":["notify","delta"]}}`, r.Host)
+		case "/ws":
+			n := attempts.Add(1)
+			mode := r.URL.Query().Get("sync_mode")
+			if n == 2 && mode != "notify" || n != 2 && mode != "delta" {
+				t.Errorf("unexpected mode %s on attempt %d", mode, n)
+			}
+			if n == 1 {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				fmt.Fprint(w, `{"errors":{"sync_mode":["unsupported"]}}`)
+				return
+			}
+			const auth = `{"event":"auth.success","data":{"node_id":42}}`
+			const remove = `{"event":"sync.user.delta","data":{"node_id":42,"credential_protocol":"vmess","action":"remove","users":[{"id":7,"revision":1}]}}`
+			if n == 2 {
+				if err := testclient.WebSocketEvents(t.Context(), w, r, nil, auth); err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			if err := testclient.WebSocketEvents(t.Context(), w, r, done, auth, remove); err != nil {
+				t.Error(err)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer panel.Close()
+	cfg, err := option.Decode([]byte(fmt.Sprintf(`panels:
+  - name: test
+    api: {url: %s, token: test}
+    nodes: [{id: 42, protocol: vmess}]
+`, panel.URL)), testutil.Dir(t))
+	check(t, err)
+	cfg.Panels[0].Pull = 80 * time.Millisecond
+	cfg.Panels[0].Retry = option.PanelRetry{Initial: 500 * time.Millisecond, Max: time.Second}
+	s, err := Start(cfg, include.Lookup)
+	check(t, err)
+	defer s.Close()
+	eventually(t, func() bool {
+		n := s.current.Load().nodes[addr]
+		return n != nil && n.users.Get(7) != nil && pulls.Load() > 1
+	})
+	eventually(t, func() bool {
+		return attempts.Load() == 3 && s.current.Load().nodes[addr] == nil
+	})
 }

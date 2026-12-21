@@ -12,7 +12,5 @@ panels:
     machine-id: 1
     permissions:
       protocols: [shadowsocks, snell]
-    sync:
-      mode: auto
     user-policy:
       rate-limit-scope: panel-user

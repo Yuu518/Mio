@@ -120,9 +120,9 @@ func (c *Client) newArchive(db *kv.DB, token string) (*Archive, error) {
 	}
 	a := &Archive{pins: &c.pins, receipts: &c.receipts, integrity: integrity, tracked: c.Panel.MaxStale > 0, db: db, aead: aead, key: sha256.Sum256([]byte(c.prefix)), token: sha256.Sum256([]byte(token))}
 	policies := []option.Panel{c.Panel}
-	if c.Panel.Sync == "auto" {
+	for _, mode := range []string{"poll", "auto", "notify", "delta"} {
 		p := c.Panel
-		p.Sync = "notify"
+		p.LegacySync = mode
 		policies = append(policies, p)
 	}
 	if c.Panel.Retry.Jitter == 0.2 {
