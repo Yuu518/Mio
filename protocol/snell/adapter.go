@@ -29,16 +29,16 @@ func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
 	return c, err
 }
 
-type multiService interface {
+type quicService interface {
 	singbridge.Service
-	UpdateUsers([]int64, [][]byte) error
+	ParseQUICProxyInit([]byte) (*snell.QUICProxySession, []byte, error)
 }
 
 func (Adapter) New(in config.Inbound, cred protocol.Credentials, handle protocol.Handle) (*protocol.Server, error) {
-	return newServer(in, cred, handle, nil)
+	return newServer(in, cred, handle, nil, new(quicSessions))
 }
 
-func newServer(in config.Inbound, cred protocol.Credentials, handle protocol.Handle, previous *activity) (*protocol.Server, error) {
+func newServer(in config.Inbound, cred protocol.Credentials, handle protocol.Handle, previous *activity, sessions *quicSessions) (*protocol.Server, error) {
 	if in.TLS != nil || in.Method != "" {
 		return nil, errors.New("invalid Snell options")
 	}
@@ -89,56 +89,35 @@ func newServer(in config.Inbound, cred protocol.Credentials, handle protocol.Han
 	default:
 		return nil, errors.New("invalid Snell authentication mode")
 	}
-	wrap := func(svc singbridge.Service) *protocol.Server {
-		server := singbridge.WrapUser(svc, in.UserID)
-		serve := server.TCP
-		start := newV5Reader
-		if in.Version == 6 {
-			start = newUnshapedReader
-		}
-		server.TCP = func(ctx context.Context, c net.Conn) error {
-			if in.Version == 6 && in.Mode != "unshaped" {
-				return serve(ctx, &recordConn{singbridge.NewFrameConn(c)})
-			}
-			input := singbridge.NewFrameConn(c)
-			if start != nil && (in.Obfs == "" || in.Obfs == "none") {
-				return serve(ctx, &uploadConn{BufferedConn: input, start: start})
-			}
-			return serve(ctx, input)
-		}
-		if in.Version == 5 {
-			server.Connected = buffered
-			server.TCPFrameSize = snell.MaxPayloadLen
-		} else {
-			shaped := in.Mode != "unshaped"
-			if !shaped {
-				server.TCPFrameSize = math.MaxUint16
-			}
-			server.Connected = func(local, remote net.Conn) (net.Conn, error) {
-				return bufferedRecords(local, remote, shaped)
-			}
-		}
-		return server
-	}
-	var service multiService
-	switch in.Version {
-	case 5:
-		if in.Mode != "" || in.Obfs != "" && in.Obfs != "none" && in.Obfs != "http" && in.Obfs != "tls" {
-			return nil, errors.New("invalid Snell v5 configuration")
-		}
+	udp := in.Allows("udp") && handle.Packet != nil
+	var v5 quicService
+	if in.Version == 5 || in.Version == 6 && udp {
 		mode, e := snell.ParseObfsMode(in.Obfs)
 		if e != nil {
 			return nil, e
 		}
 		opts := snellv5.ServiceOptions{PSK: psk, ObfsMode: mode, MultiUserAuthentication: auth, Handler: h}
 		if in.UserID != 0 {
-			svc, err := snellv5.NewService(opts)
-			if err != nil {
-				return nil, err
+			v5, err = snellv5.NewService(opts)
+		} else {
+			svc, e := snellv5.NewMultiService[int64](opts)
+			if e != nil {
+				return nil, e
 			}
-			return wrap(svc), nil
+			err = svc.UpdateUsers(ids, keys)
+			v5 = svc
 		}
-		service, err = snellv5.NewMultiService[int64](opts)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var service singbridge.Service
+	switch in.Version {
+	case 5:
+		if in.Mode != "" || in.Obfs != "" && in.Obfs != "none" && in.Obfs != "http" && in.Obfs != "tls" {
+			return nil, errors.New("invalid Snell v5 configuration")
+		}
+		service = v5
 	case 6:
 		if in.Obfs != "" || in.Mode != "" && in.Mode != "default" && in.Mode != "unshaped" {
 			return nil, errors.New("invalid Snell v6 configuration")
@@ -149,26 +128,56 @@ func newServer(in config.Inbound, cred protocol.Credentials, handle protocol.Han
 		}
 		opts := snellv6.ServerOptions{PSK: psk, Mode: mode, MultiUserAuthentication: auth, Handler: h}
 		if in.UserID != 0 {
-			svc, err := snellv6.NewService(opts)
-			if err != nil {
-				return nil, err
+			service, err = snellv6.NewService(opts)
+		} else {
+			svc, e := snellv6.NewMultiService[int64](opts)
+			if e != nil {
+				return nil, e
 			}
-			return wrap(svc), nil
+			err = svc.UpdateUsers(ids, keys)
+			service = svc
 		}
-		service, err = snellv6.NewMultiService[int64](opts)
+		if err != nil {
+			return nil, err
+		}
 	default:
 		return nil, errors.New("Snell version must be 5 or 6")
 	}
-	if err != nil {
-		return nil, err
+	server := singbridge.WrapUser(service, in.UserID)
+	if udp {
+		proxy := &quicProxy{sessions: sessions, service: v5, single: in.UserID, handle: h.Handle}
+		server.Packet = proxy.packet
 	}
-	if err = service.UpdateUsers(ids, keys); err != nil {
-		return nil, err
+	serve := server.TCP
+	start := newV5Reader
+	if in.Version == 6 {
+		start = newUnshapedReader
 	}
-	server := wrap(service)
+	server.TCP = func(ctx context.Context, c net.Conn) error {
+		if in.Version == 6 && in.Mode != "unshaped" {
+			return serve(ctx, &recordConn{singbridge.NewFrameConn(c)})
+		}
+		input := singbridge.NewFrameConn(c)
+		if start != nil && (in.Obfs == "" || in.Obfs == "none") {
+			return serve(ctx, &uploadConn{BufferedConn: input, start: start})
+		}
+		return serve(ctx, input)
+	}
+	if in.Version == 5 {
+		server.Connected = buffered
+		server.TCPFrameSize = snell.MaxPayloadLen
+	} else {
+		shaped := in.Mode != "unshaped"
+		if !shaped {
+			server.TCPFrameSize = math.MaxUint16
+		}
+		server.Connected = func(local, remote net.Conn) (net.Conn, error) {
+			return bufferedRecords(local, remote, shaped)
+		}
+	}
 	if usage != nil {
 		server.Rekey = func(next protocol.Credentials) (*protocol.Server, error) {
-			return newServer(in, next, handle, usage)
+			return newServer(in, next, handle, usage, sessions)
 		}
 	}
 	return server, nil

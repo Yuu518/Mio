@@ -175,6 +175,9 @@ func TestIncrementalPanelSessions(t *testing.T) {
 	patch("add", 1, testUUID, 0, true)
 	base := patch("add", 2, second, 0, true)
 	a, b := dial(testUUID), dial(second)
+	addr, udp := s.listeners[in.Listen].Addr().String(), udpEcho(t)
+	qa := openSnellQUIC(t, addr, udp, testUUID, "", true)
+	qb := openSnellQUIC(t, addr, udp, second, "", true)
 	rate := patch("add", 2, second, 10, true)
 	if rate.users != base.users || rate.serve != base.serve || rate.users.Get(2).settings.up != 1250000 || rate.deviceLimit(2) != 2 {
 		t.Fatal("rate update replaced runtime or authentication index")
@@ -188,6 +191,22 @@ func TestIncrementalPanelSessions(t *testing.T) {
 	}
 	closed(b)
 	exchange(t, a, []byte("unchanged"))
+	_, err = qa.WriteTo([]byte("@active"), nil)
+	check(t, err)
+	data := make([]byte, 64)
+	n, _, err := qa.ReadFrom(data)
+	check(t, err)
+	if string(data[:n]) != "@active" {
+		t.Fatal("unchanged QUIC session interrupted")
+	}
+	_, err = qb.WriteTo([]byte("@revoked"), nil)
+	check(t, err)
+	check(t, qb.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+	if _, _, err = qb.ReadFrom(data); !os.IsTimeout(err) {
+		t.Fatalf("revoked QUIC user received a reply: %v", err)
+	}
+	openSnellQUIC(t, addr, udp, second, "", false)
+	openSnellQUIC(t, addr, udp, third, "", true)
 	b = dial(third)
 	removed := patch("remove", 2, "", 0, true)
 	closed(b)

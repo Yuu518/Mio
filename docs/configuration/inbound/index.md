@@ -28,7 +28,7 @@ inbounds:
 | `socks` | [SOCKS5](socks.md) | TCP | 可匿名，或使用用户名和密码 |
 | `http` | [HTTP](http.md) | TCP | 可匿名，或使用用户名和密码 |
 | `shadowsocks` | [Shadowsocks](shadowsocks.md) | TCP、UDP | 密码或 SS2022 密钥 |
-| `snell` | [Snell](snell.md) | TCP | PSK 或 UserKey |
+| `snell` | [Snell](snell.md) | TCP、UDP | PSK 或 UserKey |
 | `vless` | [VLESS](vless.md) | TCP | UUID |
 | `vmess` | [VMess](vmess.md) | TCP | UUID |
 | `trojan` | [Trojan](trojan.md) | TCP | 密码 |

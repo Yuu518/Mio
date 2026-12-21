@@ -120,7 +120,7 @@ func (s *Server) host(addr string, service *protocol.Server) protocol.Host {
 }
 
 func (n *node) needsTCP() bool {
-	return n != nil && n.serve.TCP != nil && (n.serve.Packet == nil || n.tcp)
+	return n != nil && n.serve.TCP != nil && (n.serve.Packet == nil || n.tcp || n.protocol == "snell")
 }
 func (n *node) needsUDP() bool {
 	return n != nil && (n.serve.Listen != nil || n.serve.Packet != nil && n.udp)

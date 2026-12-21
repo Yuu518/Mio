@@ -23,6 +23,14 @@ inbounds:
 
 [监听](../shared/listen.md) · [用户与限速](../shared/user.md)
 
+## UDP 转发
+
+v5 和 v6 默认在同一端口监听 TCP 和 UDP。普通 UDP 流量继续通过 TCP 隧道转发。客户端使用 QUIC Proxy Mode 时，Mio 在 UDP 端口接收经过认证的首包，再转发该会话的后续 QUIC 数据报。两条路径共用用户凭据、路由、限速和流量计量。
+
+v6 入站兼容 v5 的 QUIC Proxy Mode 报文。标准 Snell v6 客户端不会自动启用此模式，`mode` 仅控制 v6 的流量整形。
+
+使用 QUIC Proxy Mode 时，防火墙和端口映射需同时放行同一端口的 TCP 和 UDP。设为 `network: [tcp]` 时仅监听 TCP 并禁用两种 UDP 转发。设为 `network: [udp]` 时仍保留 TCP 监听供 UDP 隧道使用，只允许访问 UDP 目标。
+
 ## 字段
 
 ### version

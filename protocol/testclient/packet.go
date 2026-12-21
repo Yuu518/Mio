@@ -31,6 +31,10 @@ import (
 	"github.com/sagernet/sing/common/pipe"
 )
 
+func SnellQUIC(raw net.Conn, dst netip.AddrPort, psk, userKey string, initial []byte) (net.PacketConn, error) {
+	return snell.NewQUICProxyPacketConn(raw, []byte(psk), []byte(userKey), M.SocksaddrFromNetIP(dst), initial)
+}
+
 func Packet(raw net.Conn, dst netip.AddrPort, kind, key, method string) (net.PacketConn, error) {
 	switch kind {
 	case "vless":
