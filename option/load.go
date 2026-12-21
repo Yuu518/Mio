@@ -101,6 +101,8 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 	c.DNS.Cache.Enabled = true
 	c.DNS.Cache.NegativeTTL = 30 * time.Second
 	cache := &c.DNS.Cache
+	cache.MaxEntries = 65536
+	cache.MaxMemory = 64 << 20
 	cache.Prefetch.Ratio = 0.1
 	cache.Prefetch.Jitter = 2 * time.Second
 	cache.Prefetch.Retry = 30 * time.Second
@@ -113,6 +115,11 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 	}
 	if c.State.Path == "" {
 		return c, errors.New("state.path cannot be empty")
+	}
+	for i, server := range c.DNS.Servers {
+		if err := server.Validate(); err != nil {
+			return c, fmt.Errorf("dns.servers[%d]: %w", i, err)
+		}
 	}
 	store := c.State.StoreDNS
 	if store.Flush < time.Millisecond || store.Flush > 24*time.Hour {
@@ -152,6 +159,9 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 	if c.Limits.Buffers.Queue < 65536 || c.Limits.Buffers.Queue > 1<<34 {
 		return c, errors.New("limits.buffers.udp-queue: expected 64KiB..16GiB")
 	}
+	if cache.MaxEntries < 0 || cache.MaxMemory < 0 {
+		return c, errors.New("dns.cache.max-entries and max-memory cannot be negative")
+	}
 	if c.DNS.Cache.NegativeTTL < 0 {
 		return c, errors.New("dns.cache.negative-ttl-max cannot be negative")
 	}
@@ -163,11 +173,6 @@ func decode(raw []byte, dir, stateDir string, relativePlugins bool) (Options, er
 	}
 	if cache.Prefetch.Jitter < 0 || cache.Prefetch.Jitter > time.Hour {
 		return c, errors.New("dns.cache.prefetch.jitter must be in range 0s..1h")
-	}
-	for i, name := range cache.Prefetch.Domains {
-		if !ValidDomain(name) {
-			return c, fmt.Errorf("dns.cache.prefetch.domains[%d]: invalid domain", i)
-		}
 	}
 	if c.DNS.Listener.Enabled {
 		if _, err := netip.ParseAddrPort(c.DNS.Listener.Listen); err != nil {

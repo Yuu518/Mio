@@ -47,10 +47,10 @@ func TestBitTorrentInitialPayload(t *testing.T) {
 			case "trojan":
 				in.Protocol = kind
 				u.Password, u.UUID = u.UUID, ""
-				cfg.DNS.Servers = []string{testdns.Serve(t, func(name string, typ uint16) testdns.Reply {
+				cfg.DNS.Servers = []option.DNSServer{{Address: testdns.Serve(t, func(name string, typ uint16) testdns.Reply {
 					t.Errorf("unexpected DNS lookup for %s", name)
 					return testdns.Reply{}
-				})}
+				})}}
 			default:
 				server, err := os.ReadFile(in.ServerKeyFile)
 				check(t, err)

@@ -4,20 +4,34 @@ import (
 	"context"
 	"log/slog"
 	"math/rand/v2"
+	"net/netip"
 	"time"
 
 	"mio/dns/transport"
 	logging "mio/log"
-	"mio/route/rule"
 )
 
+type candidate struct {
+	ip      netip.Addr
+	expires time.Time
+}
+
+type response struct {
+	reply *transport.Message
+	at    time.Time
+}
+
 type record struct {
+	extra              []candidate
 	reply              *transport.Message
 	at, expires, until time.Time
 	retry              time.Time
 }
 
 type flight struct {
+	streams int
+	changed chan struct{}
+	replies []response
 	id      logging.ID
 	waiters int
 	cancel  context.CancelFunc
@@ -39,19 +53,41 @@ func (r *Resolver) entry(answer *transport.Message, at time.Time) *record {
 	return &record{reply: answer, at: at, expires: expires, until: until}
 }
 
-func (r *Resolver) store(key transport.Question, answer *transport.Message) {
-	v := r.entry(answer, time.Now())
+func (r *Resolver) store(key transport.Question, answer *transport.Message, replies []response) {
+	at := time.Now()
+	if len(replies) > 0 {
+		at = replies[0].at
+	}
+	v := r.entry(answer, at)
 	if v == nil {
 		r.cache.Delete(key)
 	} else {
-		r.cache.Set(key, v, v.until)
+		if len(replies) > 1 {
+			seen := make(map[netip.Addr]bool)
+			for i, res := range replies {
+				until := res.at.Add(res.reply.TTL(0))
+				for _, ip := range res.reply.IPs(key.Name, key.TypeName() == "AAAA") {
+					if !seen[ip] && i > 0 && time.Now().Before(until) {
+						v.extra = append(v.extra, candidate{ip, until})
+					}
+					seen[ip] = true
+				}
+			}
+		}
+		if !r.cache.Set(key, v, v.until) {
+			v = nil
+		}
 	}
 	if r.disk != nil {
 		r.disk.enqueue(key, v)
 	}
 }
 
-func (r *Resolver) exchange(ctx context.Context, q *transport.Message) (answer *transport.Message, err error) {
+func (r *Resolver) exchange(ctx context.Context, q *transport.Message) (*transport.Message, error) {
+	return r.query(ctx, q, nil)
+}
+
+func (r *Resolver) query(ctx context.Context, q *transport.Message, emit func([]netip.Addr)) (answer *transport.Message, err error) {
 	var query logging.ID
 	var cache string
 	if logging.DebugEnabled() {
@@ -103,7 +139,15 @@ func (r *Resolver) exchange(ctx context.Context, q *transport.Message) (answer *
 			}
 			dnsEvent(ctx, query, q.Key(), "query", slog.String("cache", cache), slog.String("reason", reason))
 		}
-		return r.resolve(child, q.Copy(), query)
+		var publish publisher
+		if emit != nil {
+			key := q.Key()
+			publish = func(m *transport.Message) bool {
+				emit(m.IPs(key.Name, key.TypeName() == "AAAA"))
+				return child.Err() == nil
+			}
+		}
+		return r.resolve(child, q.Copy(), query, publish)
 	}
 	key := q.Key()
 	if v, ok := r.cache.Get(key); ok {
@@ -118,6 +162,21 @@ func (r *Resolver) exchange(ctx context.Context, q *transport.Message) (answer *
 			r.refresh(key, v, stale, now)
 		}
 		r.mu.Unlock()
+		if emit != nil {
+			ips := v.reply.IPs(key.Name, key.TypeName() == "AAAA")
+			if len(ips) > 0 {
+				emit(ips)
+			}
+			var extra []netip.Addr
+			for _, item := range v.extra {
+				if now.Before(item.expires) {
+					extra = append(extra, item.ip)
+				}
+			}
+			if len(extra) > 0 {
+				emit(extra)
+			}
+		}
 		return v.reply.For(q, now.Sub(v.at), stale), nil
 	}
 	f := r.flights[key]
@@ -129,25 +188,62 @@ func (r *Resolver) exchange(ctx context.Context, q *transport.Message) (answer *
 	}
 	query = f.id
 	f.waiters++
+	if emit != nil {
+		f.streams++
+	}
 	r.mu.Unlock()
 	if logging.DebugEnabled() {
 		dnsEvent(ctx, query, key, "query", slog.String("cache", cache))
 	}
-	select {
-	case <-ctx.Done():
+	defer func() {
 		r.mu.Lock()
+		defer r.mu.Unlock()
 		f.waiters--
+		if emit != nil {
+			f.streams--
+		}
 		if f.waiters == 0 && f.cancel != nil && r.flights[key] == f {
+			if len(f.replies) > 0 {
+				r.store(key, f.replies[0].reply, f.replies)
+			}
 			delete(r.flights, key)
 			f.cancel()
 		}
-		r.mu.Unlock()
-		return nil, ctx.Err()
-	case <-f.done:
-		if f.err != nil {
-			return nil, f.err
+	}()
+	for i := 0; ; {
+		r.mu.Lock()
+		if i < len(f.replies) {
+			res := f.replies[i]
+			i++
+			r.mu.Unlock()
+			age := time.Since(res.at)
+			if emit == nil {
+				return res.reply.For(q, age, false), nil
+			}
+			if ttl := res.reply.TTL(0); ttl == 0 || age < ttl {
+				emit(res.reply.IPs(key.Name, key.TypeName() == "AAAA"))
+			}
+			continue
 		}
-		return f.answer.For(q, 0, false), nil
+		changed := f.changed
+		r.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+			continue
+		case <-f.done:
+			if f.err != nil {
+				return nil, f.err
+			}
+			if i < len(f.replies) {
+				continue
+			}
+			if emit != nil && i == 0 && f.answer.Positive() {
+				emit(f.answer.IPs(key.Name, key.TypeName() == "AAAA"))
+			}
+			return f.answer.For(q, 0, false), nil
+		}
 	}
 }
 
@@ -174,7 +270,7 @@ func (r *Resolver) refresh(key transport.Question, v *record, stale bool, now ti
 }
 
 func (r *Resolver) launch(key transport.Question, slots chan struct{}, delay time.Duration, origin logging.ID) *flight {
-	f := &flight{done: make(chan struct{}), id: logging.NextID()}
+	f := &flight{changed: make(chan struct{}), done: make(chan struct{}), id: logging.NextID()}
 	ctx, cancel := context.WithCancel(r.ctx)
 	if origin != 0 {
 		ctx = origin.Context(ctx)
@@ -198,12 +294,22 @@ func (r *Resolver) launch(key transport.Question, slots chan struct{}, delay tim
 			if slots != nil && logging.DebugEnabled() {
 				dnsEvent(ctx, f.id, key, "refresh")
 			}
-			f.answer, f.err = r.resolve(ctx, key.Request(), f.id)
+			f.answer, f.err = r.resolve(ctx, key.Request(), f.id, func(m *transport.Message) bool {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				if f.streams == 0 && len(f.replies) == 0 {
+					return false
+				}
+				f.replies = append(f.replies, response{m, time.Now()})
+				close(f.changed)
+				f.changed = make(chan struct{})
+				return f.streams > 0
+			})
 		}
 		r.mu.Lock()
 		if r.flights[key] == f {
 			if f.err == nil {
-				r.store(key, f.answer)
+				r.store(key, f.answer, f.replies)
 			}
 			delete(r.flights, key)
 		}
@@ -211,18 +317,4 @@ func (r *Resolver) launch(key transport.Question, slots chan struct{}, delay tim
 		r.mu.Unlock()
 	})
 	return f
-}
-
-func (r *Resolver) warm(table func() *rule.Table) {
-	for _, name := range r.cfg.Cache.Prefetch.Domains {
-		for _, ipv6 := range []bool{false, true} {
-			if r.ctx.Err() != nil {
-				return
-			}
-			if table != nil && table().Decide(rule.Query{Domain: name}) == "reject" {
-				break
-			}
-			r.Lookup(r.ctx, name, ipv6)
-		}
-	}
 }

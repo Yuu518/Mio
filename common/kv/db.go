@@ -51,9 +51,15 @@ func (b *Bucket) Get(key []byte) []byte       { return b.b.Get(key) }
 func (b *Bucket) Put(key, value []byte) error { return b.b.Put(key, value) }
 func (b *Bucket) Delete(key []byte) error     { return b.b.Delete(key) }
 func (b *Bucket) Prefix(prefix []byte) iter.Seq2[[]byte, []byte] {
+	return b.scan(prefix, prefix)
+}
+func (b *Bucket) From(start []byte) iter.Seq2[[]byte, []byte] {
+	return b.scan(start, nil)
+}
+func (b *Bucket) scan(start, prefix []byte) iter.Seq2[[]byte, []byte] {
 	return func(yield func([]byte, []byte) bool) {
 		cur := b.b.Cursor()
-		for k, v := cur.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = cur.Next() {
+		for k, v := cur.Seek(start); k != nil && bytes.HasPrefix(k, prefix); k, v = cur.Next() {
 			if !yield(k, v) {
 				return
 			}

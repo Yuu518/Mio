@@ -19,10 +19,15 @@ import (
 const (
 	preferredDNSWait = 50 * time.Millisecond
 	dialInterval     = 300 * time.Millisecond
+	maxExtraAttempts = 8
 )
 
 type Resolver interface {
 	Lookup(context.Context, string, bool) ([]netip.Addr, error)
+}
+
+type batchResolver interface {
+	LookupBatches(context.Context, string, bool, func([]netip.Addr)) error
 }
 
 type Dialer struct {
@@ -31,6 +36,7 @@ type Dialer struct {
 	Timeout     time.Duration
 	Strategy    option.DialStrategy
 	Concurrent  bool
+	MultiDNS    bool
 	EarlyData   bool
 	Sockets     *atomic.Int64
 	SocketLimit int64
@@ -119,6 +125,7 @@ type attempt struct {
 	decision rule.Decision
 	number   int
 	started  time.Time
+	extra    bool
 }
 
 type attemptQueue struct {
@@ -138,9 +145,9 @@ func (q *attemptQueue) empty() bool {
 	return len(q.ipv4) == 0 && len(q.ipv6) == 0
 }
 
-func (q *attemptQueue) take(concurrent bool) []attempt {
+func (q *attemptQueue) take(concurrent bool, available int) []attempt {
 	use6 := len(q.ipv4) == 0 || q.next6 && len(q.ipv6) > 0
-	q.next6 = !use6
+
 	family := &q.ipv4
 	if use6 {
 		family = &q.ipv6
@@ -148,7 +155,18 @@ func (q *attemptQueue) take(concurrent bool) []attempt {
 	attempts := *family
 	if !concurrent {
 		attempts = attempts[:1]
+	} else {
+		for i, a := range attempts {
+			if a.extra {
+				if available == 0 {
+					attempts = attempts[:i]
+					break
+				}
+				available--
+			}
+		}
 	}
+	q.next6 = !use6
 	*family = (*family)[len(attempts):]
 	return attempts
 }
@@ -258,9 +276,10 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	type batch struct {
-		ipv6 bool
-		ips  []netip.Addr
-		err  error
+		more, extra bool
+		ipv6        bool
+		ips         []netip.Addr
+		err         error
 	}
 	type result struct {
 		attempt
@@ -274,6 +293,8 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 		mode = "concurrent"
 	}
 	batches := make(chan batch, 2)
+	stream, streaming := d.Resolver.(batchResolver)
+	streaming = streaming && d.MultiDNS && q.Network == "tcp"
 	pending := 0
 	for _, ipv6 := range []bool{false, true} {
 		if !d.allows(ipv6) {
@@ -281,8 +302,26 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 		}
 		pending++
 		go func() {
+			if streaming {
+				extra := false
+				err := stream.LookupBatches(ctx, q.Domain, ipv6, func(ips []netip.Addr) {
+					if len(ips) == 0 {
+						return
+					}
+					select {
+					case batches <- batch{ipv6: ipv6, ips: ips, more: true, extra: extra}:
+						extra = true
+					case <-ctx.Done():
+					}
+				})
+				select {
+				case batches <- batch{ipv6: ipv6, err: err}:
+				case <-ctx.Done():
+				}
+				return
+			}
 			ips, err := d.Resolver.Lookup(ctx, q.Domain, ipv6)
-			batches <- batch{ipv6, ips, err}
+			batches <- batch{ipv6: ipv6, ips: ips, err: err}
 		}()
 	}
 	out.Stage = "dns"
@@ -308,15 +347,32 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 			a.finish(ctx, nil, err, true)
 		}
 	}
-	running := 0
+	running, extraRunning := 0, 0
+	preferenceStarted := false
 	for pending > 0 || running > 0 || !queue.empty() {
-		for !queue.empty() && delay == nil {
+		for !queue.empty() {
+			if delay != nil {
+				if !d.Concurrent || waitingForPreferred || !prefer || prefer6 && len(queue.ipv6) == 0 || !prefer6 && len(queue.ipv4) == 0 {
+					break
+				}
+				queue.next6 = prefer6
+			}
 			if waitingForPreferred {
 				delay = time.After(preferredDNSWait)
 				break
 			}
-			attempts := queue.take(d.Concurrent)
-			stagger := !d.Concurrent || prefer && attempts[0].addr.Addr().Is6() == prefer6
+			attempts := queue.take(d.Concurrent, maxExtraAttempts-extraRunning)
+			if len(attempts) == 0 {
+				if delay != nil {
+					break
+				}
+				attempts = queue.take(d.Concurrent, maxExtraAttempts-extraRunning)
+				if len(attempts) == 0 {
+					break
+				}
+			}
+			stagger := !d.Concurrent || prefer && !preferenceStarted && attempts[0].addr.Addr().Is6() == prefer6
+			preferenceStarted = true
 			if stagger && (!queue.empty() || pending > 0) {
 				delay = time.After(dialInterval)
 			}
@@ -325,6 +381,9 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 					return nil, out, err
 				}
 				running++
+				if a.extra {
+					extraRunning++
+				}
 				out.Attempts++
 				out.Stage = "dial"
 				out.Decision = a.decision
@@ -339,11 +398,10 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 			delay = nil
 			waitingForPreferred = false
 		case b := <-batches:
-			pending--
-			if waitingForPreferred && b.ipv6 == prefer6 {
-				waitingForPreferred = false
-				delay = nil
+			if !b.more {
+				pending--
 			}
+			added := false
 			if b.err != nil && logging.Reason(b.err) != "no_records" && (dnsErr == nil || logging.Reason(b.err) == "timeout") {
 				dnsErr = b.err
 			}
@@ -361,10 +419,18 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 					out.Rejected++
 					continue
 				}
-				queue.add(attempt{addr: netip.AddrPortFrom(ip, q.Port), decision: match})
+				queue.add(attempt{addr: netip.AddrPortFrom(ip, q.Port), decision: match, extra: b.extra})
+				added = true
+			}
+			if waitingForPreferred && b.ipv6 == prefer6 && (added || !b.more) {
+				waitingForPreferred = false
+				delay = nil
 			}
 		case r := <-results:
 			running--
+			if r.extra {
+				extraRunning--
+			}
 			out.Decision = r.decision
 			if ctx.Err() != nil {
 				if r.conn != nil {

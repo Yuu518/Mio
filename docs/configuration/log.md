@@ -107,6 +107,8 @@ log:
 
 `id` 在进程内唯一，`session` 关联父会话，`query` 关联共享的 DNS 查询和上游结果。缓存状态有 `hit`、`miss`、`shared`、`stale`、`bypass`，分别表示命中、未命中、共享正在执行的查询、返回过期响应、绕过缓存。禁用缓存仍可查看解析过程。系统解析使用 `resolver=system`。并发拨号落选时可见 `reason=winner_selected`。
 
+开启 `debug` 后，`dns.upstream` 的 `reused` 表示是否复用了上游连接，未获得连接信息时省略。可通过 `dns.cooldown` 和 `dns.recovered` 跟踪 DNS 上游的冷却和恢复。容量淘汰事件 `dns.evicted` 的 `reason` 取值为 `capacity`、`memory` 或 `negative`，分别表示条数上限、内存上限或负答配额。
+
 ## JSON 日志
 
 `format: json` 下 `msg` 为事件名。`elapsed_ms` 是得出连接结果前的累计耗时，`duration_ms` 为单次操作或整条流的时长。字节数按用户视角区分上传和下载。

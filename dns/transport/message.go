@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,8 +45,28 @@ func (q Question) TypeName() string { return dns.TypeToString[q.Type] }
 func (m *Message) RCode() string    { return dns.RcodeToString[m.msg.Rcode] }
 func (m *Message) Answers() int     { return len(m.msg.Answer) }
 
-func (m *Message) Positive() bool { return m.msg.Rcode == dns.RcodeSuccess && len(m.msg.Answer) > 0 }
-func (m *Message) Success() bool  { return m.msg.Rcode == dns.RcodeSuccess }
+type Kind uint8
+
+const (
+	Invalid Kind = iota
+	Incomplete
+	NameError
+	NoData
+	Positive
+)
+
+func (m *Message) Positive() bool { return m.Kind() == Positive }
+
+func (m *Message) Kind() Kind {
+	k, _, _ := m.inspect(false)
+	return k
+}
+
+func (m *Message) Aliases() []string {
+	_, aliases, _ := m.inspect(false)
+	return aliases
+}
+func (m *Message) Success() bool { return m.msg.Rcode == dns.RcodeSuccess }
 func (m *Message) StaleAllowed() bool {
 	if !m.Positive() || m.msg.AuthenticatedData || m.msg.Question[0].Qclass != dns.ClassINET {
 		return false
@@ -114,7 +135,7 @@ func (a Upstream) Exchange(ctx context.Context, request *Message) (*Message, err
 		return nil, errors.New("invalid DNS response")
 	}
 	answer := &Message{m}
-	if answer.Key() != request.Key() {
+	if answer.Key() != request.Key() || answer.Kind() == Invalid {
 		return nil, errors.New("mismatched DNS response")
 	}
 	return answer, nil
@@ -143,7 +164,10 @@ func (m *Message) Targets(yield func(string, netip.Addr) bool) {
 func (a *Message) TTL(negativeTTL time.Duration) time.Duration {
 	m := a.msg
 	ttl := ^uint32(0)
-	if len(m.Answer) == 0 || m.Rcode == dns.RcodeNameError {
+	switch a.Kind() {
+	case Invalid, Incomplete:
+		return 0
+	case NameError, NoData:
 		ttl = 0
 		for _, rr := range m.Ns {
 			if soa, ok := rr.(*dns.SOA); ok {
@@ -165,36 +189,74 @@ func (a *Message) TTL(negativeTTL time.Duration) time.Duration {
 }
 
 func (a *Message) IPs(host string, ipv6 bool) []netip.Addr {
+	q := a.msg.Question[0]
+	if !strings.EqualFold(dns.Fqdn(host), q.Name) || q.Qclass != dns.ClassINET || ipv6 && q.Qtype != dns.TypeAAAA || !ipv6 && q.Qtype != dns.TypeA {
+		return nil
+	}
+	_, _, ips := a.inspect(true)
+	return ips
+}
+
+func (a *Message) inspect(addresses bool) (Kind, []string, []netip.Addr) {
 	m := a.msg
+	q := m.Question[0]
+	name := strings.ToLower(q.Name)
+	var aliases []string
 	var ips []netip.Addr
-	name := dns.Fqdn(host)
-	for range 16 {
+	for {
 		next := ""
+		found := false
 		for _, rr := range m.Answer {
-			if !strings.EqualFold(name, rr.Header().Name) || rr.Header().Class != dns.ClassINET {
+			h := rr.Header()
+			if !strings.EqualFold(name, h.Name) || q.Qclass != dns.ClassANY && h.Class != q.Qclass {
 				continue
 			}
+			if h.Rrtype != q.Qtype && q.Qtype != dns.TypeANY {
+				if v, ok := rr.(*dns.CNAME); ok {
+					next = strings.ToLower(v.Target)
+				}
+				continue
+			}
+			var ip netip.Addr
 			switch v := rr.(type) {
-			case *dns.CNAME:
-				next = v.Target
 			case *dns.A:
-				if !ipv6 {
-					if ip, ok := netip.AddrFromSlice(v.A); ok {
-						ips = append(ips, ip.Unmap())
-					}
+				ip, _ = netip.AddrFromSlice(v.A)
+				if !ip.Unmap().Is4() {
+					continue
 				}
 			case *dns.AAAA:
-				if ipv6 {
-					if ip, ok := netip.AddrFromSlice(v.AAAA); ok {
-						ips = append(ips, ip.Unmap())
-					}
+				ip, _ = netip.AddrFromSlice(v.AAAA)
+				if !ip.Is6() {
+					continue
 				}
 			}
+			found = true
+			if addresses && ip.IsValid() && !slices.Contains(ips, ip.Unmap()) {
+				ips = append(ips, ip.Unmap())
+			}
 		}
-		if next == "" || len(ips) > 0 {
+		if found && m.Rcode == dns.RcodeSuccess {
+			return Positive, aliases, ips
+		}
+		if next == "" {
 			break
 		}
+		if len(aliases) >= 16 || strings.EqualFold(next, q.Name) || slices.Contains(aliases, next) {
+			return Invalid, nil, nil
+		}
+		aliases = append(aliases, next)
 		name = next
 	}
-	return ips
+	if m.Rcode == dns.RcodeNameError {
+		return NameError, aliases, nil
+	}
+	for _, rr := range m.Ns {
+		if _, ok := rr.(*dns.SOA); ok {
+			return NoData, aliases, nil
+		}
+	}
+	if len(aliases) > 0 {
+		return Incomplete, aliases, nil
+	}
+	return NoData, nil, nil
 }

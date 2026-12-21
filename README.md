@@ -69,7 +69,7 @@ inbounds:
 
 - [本地入站](docs/configuration/inbound/index.md#type)列出各协议的监听方式和用户凭据。面板下发的节点另见 [XBoard 配置](docs/configuration/panel/index.md)和[证书授权](docs/configuration/panel/tls.md)。Snell 使用 [reF1nd-main](https://github.com/reF1nd/sing-snell/tree/reF1nd-main) 的 `b932e92962e3`。
 - 默认允许协议支持的 TCP 和 UDP 转发。UDP 每个会话最多同时连接 32 个目标。全局会话、套接字、来源 IP、用户和返回队列有独立约束。监听端口使用的传输协议取决于入站类型。
-- `dns.servers` 支持 `udp://`、`tcp://`、`tls://`、`https://`、`h3://`、`quic://` 简写。未指定上游时代理域名使用系统解析器，独立 DNS 监听需配置上游。内存缓存按记录 TTL 主动过期，使用负缓存时受 `negative-ttl-max` 限制。
+- `dns.servers` 支持 URL 字符串和 [`address`、`resolvers` 对象](docs/configuration/dns/index.md#servers)混用。域名上游省略 `resolvers` 时使用系统 DNS。未指定上游时代理域名使用系统解析器，独立 DNS 监听需配置上游。内存缓存按记录 TTL 主动过期，使用负缓存时受 `negative-ttl-max` 限制。
 - [`route.strategy`](docs/configuration/route/index.md#strategy) 控制 TCP 和 UDP 出站的地址族偏好。省略时并发查询 A 和 AAAA，无固定偏好。可选 `prefer-ipv4`、`prefer-ipv6`、`only-ipv4`、`only-ipv6`。使用 `prefer-*` 时，若备用地址先返回，Mio 最多再等首选查询 50ms。
 - [`route.concurrent-dial`](docs/configuration/route/index.md#concurrent-dial) 默认开启，同一地址族的可用地址同时拨号。设为 `false` 后使用 Happy Eyeballs，每隔 300ms 交替尝试 IPv4 和 IPv6，失败时立即尝试下一个可用地址。两种模式都保留已发起的尝试，首个成功的连接获胜。`route.dial-timeout` 默认 5 秒，涵盖解析和所有拨号尝试。路由支持域名、后缀、关键词、正则、IP 和来源网段、端口、用户和入站匹配，以及直连、拒绝和绑定源地址的具名直连出口。
 - `route.block-bittorrent` 默认关闭。开启后拦截 TCP 明文 BT 握手、UDP Tracker 连接请求、常见 uTP 建连包和 DHT 查询，识别范围见 [BitTorrent 拦截](docs/configuration/route/index.md#block-bittorrent)。
@@ -116,7 +116,7 @@ log:
 
 | 配置项 | 启用后的行为 |
 | --- | --- |
-| `dns.cache.prefetch` | 启动时预热清单中的 A 和 AAAA。命中正答且剩余 TTL 低于设定比例时后台刷新，默认比例为 10% |
+| `dns.cache.prefetch` | 命中正答且剩余 TTL 不高于设定比例时尝试后台刷新，默认比例为 10% |
 | `state.store-dns` | 和流量计量、远程规则共用 `state.path`。默认每 5 秒异步批量写入，待写数据预算默认 8 MiB。队列满时跳过本次缓存写入，重启后可能重新解析 |
 | `dns.cache.optimistic` | 合格正答在 TTL 到期后最多额外保留 5 分钟，返回给客户端的旧记录 TTL 为 0，同时后台刷新。负答和带签名或已认证的响应不参与乐观返回 |
 

@@ -594,3 +594,90 @@ func TestDialResult(t *testing.T) {
 		}
 	}
 }
+
+type streamAnswers func(context.Context, bool, func([]netip.Addr)) error
+
+func (s streamAnswers) Lookup(ctx context.Context, host string, v6 bool) ([]netip.Addr, error) {
+	return nil, errors.New("unexpected single lookup")
+}
+
+func (s streamAnswers) LookupBatches(ctx context.Context, host string, v6 bool, emit func([]netip.Addr)) error {
+	return s(ctx, v6, emit)
+}
+
+func TestIncrementalDial(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.1")
+	b := netip.MustParseAddr("192.0.2.2")
+	reject := netip.MustParseAddr("127.0.0.1")
+	for _, concurrent := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			d := Dialer{Timeout: time.Second, MultiDNS: true, Strategy: option.PreferIPv4, Concurrent: concurrent}
+			d.Resolver = streamAnswers(func(ctx context.Context, v6 bool, emit func([]netip.Addr)) error {
+				if !v6 {
+					emit([]netip.Addr{a})
+					time.Sleep(30 * time.Millisecond)
+					emit([]netip.Addr{a, reject, b})
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			start := time.Now()
+			d.Connect = func(ctx context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+				switch dst.Addr() {
+				case a:
+					<-ctx.Done()
+					return nil, ctx.Err()
+				case b:
+					want := dialInterval
+					if concurrent {
+						want = 30 * time.Millisecond
+					}
+					if elapsed := time.Since(start); elapsed != want {
+						t.Errorf("second address after %v, want %v", elapsed, want)
+					}
+					conn, peer := net.Pipe()
+					peer.Close()
+					return conn, nil
+				}
+				t.Error(dst)
+				return nil, syscall.ECONNREFUSED
+			}
+			conn, out, err := d.DialResult(t.Context(), policy(t), rule.Query{Network: "tcp", Domain: "late.example", Port: 443})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			if out.Attempts != 2 || out.Rejected != 1 {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
+func TestIncrementalLimits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := Dialer{Timeout: time.Second, MultiDNS: true, Strategy: option.OnlyIPv4, Concurrent: true}
+		d.Resolver = streamAnswers(func(ctx context.Context, v6 bool, emit func([]netip.Addr)) error {
+			emit([]netip.Addr{netip.MustParseAddr("192.0.2.1")})
+			var extra []netip.Addr
+			for i := byte(2); i < 24; i++ {
+				extra = append(extra, netip.AddrFrom4([4]byte{192, 0, 2, i}))
+			}
+			emit(extra)
+			return nil
+		})
+		var active atomic.Int32
+		d.Connect = func(ctx context.Context, dst netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+			if active.Add(1) > 9 {
+				t.Error("too many simultaneous attempts")
+			}
+			defer active.Add(-1)
+			time.Sleep(10 * time.Millisecond)
+			return nil, syscall.ECONNREFUSED
+		}
+		_, out, err := d.DialResult(t.Context(), policy(t), rule.Query{Network: "tcp", Domain: "many.example", Port: 443})
+		if !errors.Is(err, syscall.ECONNREFUSED) || out.Attempts != 23 {
+			t.Fatal(out, err)
+		}
+	})
+}

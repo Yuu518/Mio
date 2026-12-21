@@ -200,3 +200,60 @@ func TestPanelTokenSources(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSOptions(t *testing.T) {
+	const base = "dns:\n  servers: [udp://127.0.0.1]\n  listener: {enabled: true}\n"
+	for _, suffix := range []string{
+		"  upstream: {strategy: parallel}",
+		"  cache: {max-entries: -1}",
+		"  cache: {prefetch: {enabled: true, domains: [www.example.org]}}",
+	} {
+		if _, err := Decode([]byte(base+suffix), t.TempDir()); err == nil {
+			t.Fatal(suffix)
+		}
+	}
+	cfg, err := Decode([]byte(base), t.TempDir())
+	if err != nil || cfg.DNS.Cache.MaxEntries != 65536 || cfg.DNS.Cache.MaxMemory != 64<<20 || cfg.Route.MultiDNSDial {
+		t.Fatal("unexpected defaults", err)
+	}
+	cfg, err = Decode([]byte(base+"  cache: {max-entries: 0, max-memory: 0MiB}\nroute: {multi-dns-dial: true}"), t.TempDir())
+	if err != nil || cfg.DNS.Cache.MaxEntries != 0 || cfg.DNS.Cache.MaxMemory != 0 || !cfg.Route.MultiDNSDial {
+		t.Fatal("invalid settings", err)
+	}
+}
+
+func TestDNSServerResolvers(t *testing.T) {
+	const base = "dns:\n  listener: {enabled: true}\n  servers:\n"
+	cfg, err := Decode([]byte(base+`    - udp://127.0.0.1
+    - tls://legacy.example
+    - address: quic://system.example
+    - address: https://custom.example/dns-query
+      resolvers:
+        - udp://1.1.1.1
+        - tls://[2606:4700:4700::1111]
+        - https://1.0.0.1/dns-query
+    - address: tcp://[::1]:5353
+`), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := cfg.DNS.Servers
+	if len(servers) != 5 || servers[1].Address != "tls://legacy.example" || servers[1].Resolvers != nil || servers[2].Resolvers != nil || len(servers[3].Resolvers) != 3 || servers[4].Address != "tcp://[::1]:5353" {
+		t.Fatal(servers)
+	}
+	for _, entry := range []string{
+		"{resolvers: [udp://1.1.1.1]}",
+		"{address: udp://1.1.1.1, resolvers: [udp://1.0.0.1]}",
+		"{address: 'tls://[::1]', resolvers: [udp://1.1.1.1]}",
+		"{address: tls://test.example, resolvers: []}",
+		"{address: tls://test.example, resolvers: udp://1.1.1.1}",
+		"{address: tls://test.example, resolvers: [udp://other.example]}",
+		"{address: tls://test.example, resolvers: [udp://1.1.1.1:0]}",
+		"{address: tls://test.example, resolvers: [tcp://1.1.1.1/path]}",
+		"{address: tls://test.example, resolver: [udp://1.1.1.1]}",
+	} {
+		if _, err := Decode([]byte(base+"    - "+entry+"\n"), t.TempDir()); err == nil || !strings.Contains(err.Error(), "dns.servers[0]") {
+			t.Errorf("%s: %v", entry, err)
+		}
+	}
+}

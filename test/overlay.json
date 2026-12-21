@@ -10,6 +10,7 @@
     "common/relay/relay_test.go": "test/_packages/common/relay/relay_test.go",
     "common/relay/splice_linux_test.go": "test/_packages/common/relay/splice_linux_test.go",
     "common/userindex/index_test.go": "test/_packages/common/userindex/index_test.go",
+    "dns/transport/upstream_test.go": "test/_packages/dns/transport/upstream_test.go",
     "dns/cache_test.go": "test/_packages/dns/cache_test.go",
     "dns/resolver_test.go": "test/_packages/dns/resolver_test.go",
     "log/logger_test.go": "test/_packages/log/logger_test.go",

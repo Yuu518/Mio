@@ -178,7 +178,7 @@ func (f *flow) connect(query rule.Query, log connectionLog) (net.Conn, dialer.Ou
 	}
 	s := f.a.server
 	p := s.current.Load()
-	d := dialer.Dialer{Resolver: s.resolver, Timeout: s.cfg.Route.DialTimeout, Strategy: s.cfg.Route.Strategy, Concurrent: s.cfg.Route.Concurrent}
+	d := dialer.Dialer{Resolver: s.resolver, Timeout: s.cfg.Route.DialTimeout, Strategy: s.cfg.Route.Strategy, Concurrent: s.cfg.Route.Concurrent, MultiDNS: s.cfg.Route.MultiDNSDial && query.Network == "tcp"}
 	d.EarlyData = f.earlyData
 	if f.query.Network == "udp" {
 		d.Connect = dialer.ConnectUDP
@@ -189,7 +189,7 @@ func (f *flow) connect(query rule.Query, log connectionLog) (net.Conn, dialer.Ou
 	if n == nil {
 		return nil, dialer.Outcome{Stage: "route"}, context.Canceled
 	}
-	return n.router.Dial(log.id.Context(f.ctx), d, &s.cfg, p.routes(f.a.addr), query)
+	return n.router.Dial(log.id.Context(f.ctx), d, s.resolver, p.routes(f.a.addr), query)
 }
 
 func handleStream(ctx context.Context, id int64, local net.Conn, dst adapter.Destination) error {

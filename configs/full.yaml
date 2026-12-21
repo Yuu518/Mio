@@ -376,7 +376,6 @@ dns:
     prefetch:
       enabled: false
       remaining-ttl-ratio: 0.1
-      domains: [www.example.com, static.example.net]
       jitter: 2s
       retry-interval: 30s
     optimistic:

@@ -32,6 +32,7 @@ type Options struct {
 	DNS   DNS `yaml:"dns"`
 	Route struct {
 		Strategy        DialStrategy  `yaml:"strategy"`
+		MultiDNSDial    bool          `yaml:"multi-dns-dial"`
 		Concurrent      bool          `yaml:"concurrent-dial"`
 		BlockBitTorrent bool          `yaml:"block-bittorrent"`
 		DialTimeout     time.Duration `yaml:"dial-timeout"`

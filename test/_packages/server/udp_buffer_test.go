@@ -123,7 +123,7 @@ func TestSnellPendingPeers(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			started, resume := make(chan struct{}, 2), make(chan struct{})
 			cfg, _ := fixture(t, kind)
-			cfg.DNS.Servers = []string{testdns.Serve(t, func(_ string, typ uint16) testdns.Reply {
+			cfg.DNS.Servers = []option.DNSServer{{Address: testdns.Serve(t, func(_ string, typ uint16) testdns.Reply {
 				select {
 				case started <- struct{}{}:
 				default:
@@ -136,7 +136,7 @@ func TestSnellPendingPeers(t *testing.T) {
 					return testdns.Reply{Address: "127.0.0.1", TTL: 60}
 				}
 				return testdns.Reply{TTL: 60}
-			})}
+			})}}
 			s, err := Start(cfg, include.Lookup)
 			check(t, err)
 			defer s.Close()

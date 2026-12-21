@@ -12,6 +12,7 @@
 route:
   strategy: prefer-ipv4
   concurrent-dial: false
+  multi-dns-dial: false
   dial-timeout: 5s
   block-bittorrent: false
   rule-sets: []
@@ -54,7 +55,7 @@ route:
 
 使用 `prefer-*` 时，若备用地址先通过路由筛选，Mio 最多再等首选 DNS 查询 **50ms**。期间拿到可用的首选地址就立即拨号。首选查询失败、没有可用的首选地址或等待到期时，立即尝试备用地址。尚未结束的 DNS 查询仍可返回候选地址，后续拨号由 [`concurrent-dial`](#concurrent-dial) 控制。
 
-客户端直接指定 IP 时不查询 DNS。`prefer-*` 允许两种地址，`only-*` 拒绝另一种地址。使用[面板代理出站](../panel/outbound.md)时，策略也适用于连接上游代理服务器。独立 DNS 监听和缓存预热不受此项影响。
+客户端直接指定 IP 时不查询 DNS。`prefer-*` 允许两种地址，`only-*` 拒绝另一种地址。使用[面板代理出站](../panel/outbound.md)时，策略也适用于连接上游代理服务器。独立 DNS 监听不受此项影响。
 
 UDP 在创建套接字成功后就确定了目标地址。发包后未收到回复不会触发回退。
 
@@ -76,6 +77,14 @@ UDP 在创建套接字成功后就确定了目标地址。发包后未收到回�
 | 300ms | IPv6 第一个和第二个地址 | IPv6 第一个地址 |
 | 600ms | — | IPv4 第二个地址 |
 | 900ms | — | IPv6 第二个地址 |
+
+### multi-dns-dial
+
+默认 `false`，每个地址族只使用首个有效 DNS 响应中的地址。设为 `true` 后，在配置多个 [DNS 上游](../dns/index.md#servers) 的情况下，TCP 拨号会边解析边尝试连接。各上游返回的地址依次去重、检查路由并加入拨号队列。首个连接成功后取消其余尝试。UDP 目标、系统解析和指定单个 DNS 的面板规则保持原来的行为。
+
+`concurrent-dial: true` 时首批地址保持原有并发行为，每次拨号最多并行尝试 8 个后续批次的地址。关闭并发拨号时，后续地址沿用 Happy Eyeballs 的等待间隔。新地址不会重置首选地址族的等待时间或拨号总时限。
+
+启用 DNS 缓存后，额外地址仅保存在内存中，随所属缓存记录一起淘汰，且各自受原始 TTL 限制。独立 DNS 监听仍返回单份上游报文。
 
 ### dial-timeout
 

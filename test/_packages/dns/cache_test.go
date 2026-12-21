@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,7 +18,6 @@ import (
 	"mio/dns/transport"
 	logging "mio/log"
 	"mio/option"
-	"mio/route/rule"
 	"mio/test/testdns"
 	"mio/test/testutil"
 )
@@ -43,7 +43,7 @@ func waitFor(t *testing.T, f func() bool) {
 func settings(t *testing.T, handler func(string, uint16) testdns.Reply) option.DNS {
 	t.Helper()
 	var cfg option.DNS
-	cfg.Servers = []string{testdns.Serve(t, handler)}
+	cfg.Servers = []option.DNSServer{{Address: testdns.Serve(t, handler)}}
 	cfg.Cache.Enabled = true
 	cfg.Cache.NegativeTTL = 30 * time.Second
 	cfg.Cache.Optimistic.MaxStale = 5 * time.Minute
@@ -64,7 +64,7 @@ func openWithStore(t *testing.T, cfg option.DNS, db *kv.DB, store option.DNSStor
 	r, err := New(cfg)
 	check(t, err)
 	t.Cleanup(func() { check(t, r.Close()) })
-	check(t, r.Start(db, store, nil))
+	check(t, r.Start(db, store))
 	return r
 }
 
@@ -205,35 +205,6 @@ func TestPrefetchAndOptimistic(t *testing.T) {
 	}
 }
 
-func TestStartupPrefetchHonorsRoute(t *testing.T) {
-	var hits atomic.Int32
-	cfg := settings(t, func(name string, typ uint16) testdns.Reply {
-		if name != "allowed.example." {
-			t.Error(name)
-		}
-		hits.Add(1)
-		if typ == testdns.AAAA {
-			return testdns.Reply{Address: "2001:db8::1", TTL: 60}
-		}
-		return testdns.Reply{Address: "192.0.2.1", TTL: 60}
-	})
-	cfg.Cache.Prefetch.Enabled = true
-	cfg.Cache.Prefetch.Domains = []string{"denied.example", "allowed.example"}
-	var c option.Options
-	c.Route.Final = "direct"
-	c.Route.Rules = []option.Rule{{Domain: []string{"denied.example"}, Action: "reject"}}
-	table, err := rule.New(c)
-	check(t, err)
-	r, err := New(cfg)
-	check(t, err)
-	defer r.Close()
-	check(t, r.Start(nil, option.DNSStore{}, func() *rule.Table { return table }))
-	waitFor(t, func() bool { return hits.Load() == 2 })
-	if lookup(t, r, "allowed.example") != "192.0.2.1" || hits.Load() != 2 {
-		t.Fatal("warmup failed")
-	}
-}
-
 func TestPersistenceAndDeadline(t *testing.T) {
 	db := testDB(t)
 	var hits atomic.Int32
@@ -253,7 +224,7 @@ func TestPersistenceAndDeadline(t *testing.T) {
 	}
 	check(t, next.Close())
 	other := cfg
-	other.Servers = []string{"udp://127.0.0.1:1"}
+	other.Servers = []option.DNSServer{{Address: "udp://127.0.0.1:1"}}
 	changed := openWithStore(t, other, db, store)
 	if _, ok = changed.cache.Get(q.Key()); ok {
 		t.Fatal("reused answer from previous server")
@@ -461,4 +432,96 @@ func TestDNSLog(t *testing.T) {
 	if upstream != 2 || results != 4 {
 		t.Fatal(output.String())
 	}
+}
+
+func TestMemoryBudget(t *testing.T) {
+	cfg := settings(t, func(name string, typ uint16) testdns.Reply {
+		if strings.HasPrefix(name, "negative") {
+			return testdns.Reply{Code: testdns.NXDomain, TTL: 60}
+		}
+		return testdns.Reply{Address: "192.0.2.7", TTL: 60}
+	})
+	cfg.Cache.MaxEntries = 3
+	r := openTest(t, cfg)
+	for _, name := range []string{"a", "b", "c", "a", "d", "negative1", "negative2"} {
+		lookup(t, r, name)
+	}
+	has := func(r *Resolver, name string) bool {
+		_, ok := r.cache.Get(transport.Address(name, false).Key())
+		return ok
+	}
+	if !has(r, "a") || !has(r, "d") || !has(r, "negative2") || has(r, "negative1") || has(r, "b") || has(r, "c") {
+		t.Fatal("unexpected eviction")
+	}
+	cfg.Cache.MaxMemory = 1
+	r = openTest(t, cfg)
+	if ip := lookup(t, r, "a"); ip == "" || has(r, "a") {
+		t.Fatal("oversized record")
+	}
+}
+
+func TestCapacityAfterRestart(t *testing.T) {
+	cfg := settings(t, func(string, uint16) testdns.Reply { return testdns.Reply{Address: "192.0.2.7", TTL: 60} })
+	db := testDB(t)
+	store := option.DNSStore{Enabled: true, Pending: 1 << 20, Flush: time.Hour}
+	r := openWithStore(t, cfg, db, store)
+	for _, name := range []string{"a", "b", "c", "d"} {
+		lookup(t, r, name)
+	}
+	check(t, r.Close())
+	cfg.Cache.MaxEntries = 1
+	store.Pending = 1
+	r = openWithStore(t, cfg, db, store)
+	r.cache.mu.Lock()
+	n := len(r.cache.items)
+	r.cache.mu.Unlock()
+	if n != 1 {
+		t.Fatal(n)
+	}
+	check(t, r.Close())
+	check(t, db.View(func(tx *kv.Tx) error {
+		for _, name := range [][]byte{records, expiry} {
+			n := 0
+			for range tx.Bucket(name).Prefix(nil) {
+				n++
+			}
+			if n != 1 {
+				t.Fatalf("%s left %d", name, n)
+			}
+		}
+		return nil
+	}))
+}
+
+func BenchmarkCacheCapacity(b *testing.B) {
+	var cfg option.DNS
+	cfg.Servers = []option.DNSServer{{Address: testdns.Serve(b, func(string, uint16) testdns.Reply { return testdns.Reply{TTL: 3600, Address: "192.0.2.2"} })}}
+	cfg.Timeout = time.Second
+	cfg.Cache.Enabled = true
+	cfg.Cache.MaxEntries = 65536
+	cfg.Cache.MaxMemory = 64 << 20
+	r, err := New(cfg)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer r.Close()
+	m, err := r.exchange(b.Context(), transport.Address("cache.example", false))
+	if err != nil {
+		b.Fatal(err)
+	}
+	key := m.Key()
+	n := 0
+	b.ReportAllocs()
+	for b.Loop() {
+		key.Name = strconv.Itoa(n) + ".example."
+		r.store(key, m, nil)
+		n++
+	}
+	r.cache.mu.Lock()
+	defer r.cache.mu.Unlock()
+	if len(r.cache.items) > cfg.Cache.MaxEntries || r.cache.used > int64(cfg.Cache.MaxMemory) {
+		b.Fatal("cache limit exceeded")
+	}
+	b.ReportMetric(float64(len(r.cache.items)), "entries")
+	b.ReportMetric(float64(r.cache.used), "estimated-bytes")
 }

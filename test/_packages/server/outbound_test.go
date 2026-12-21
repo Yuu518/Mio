@@ -100,13 +100,13 @@ func TestOutboundStrategy(t *testing.T) {
 	in.Users[0].Password = in.Users[0].UUID
 	in.Users[0].UUID = ""
 	cfg.Route.Strategy = option.OnlyIPv4
-	cfg.DNS.Servers = []string{testdns.Serve(t, func(name string, typ uint16) testdns.Reply {
+	cfg.DNS.Servers = []option.DNSServer{{Address: testdns.Serve(t, func(name string, typ uint16) testdns.Reply {
 		if typ != testdns.A {
 			t.Errorf("unexpected query %s type %d", name, typ)
 			return testdns.Reply{}
 		}
 		return testdns.Reply{Address: "127.0.0.1", TTL: 30}
-	})}
+	})}}
 	s, err := Start(cfg, include.Lookup)
 	check(t, err)
 	defer s.Close()

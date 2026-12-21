@@ -13,6 +13,7 @@ import (
 	"mio/common/kv"
 	"mio/dns/transport"
 	logging "mio/log"
+	"mio/option"
 )
 
 var records = []byte("dns-v1")
@@ -25,6 +26,8 @@ type change struct {
 }
 
 type persistence struct {
+	cache       *memoryCache
+	sweep       bool
 	db          *kv.DB
 	scope       [32]byte
 	mu          sync.Mutex
@@ -32,8 +35,15 @@ type persistence struct {
 	used, limit int64
 }
 
-func newPersistence(db *kv.DB, servers []string, limit int64) *persistence {
-	return &persistence{db: db, scope: sha256.Sum256([]byte(strings.Join(servers, "\x00"))), pending: make(map[transport.Question]*change), limit: limit}
+func newPersistence(db *kv.DB, servers []option.DNSServer, limit int64) *persistence {
+	keys := make([]string, len(servers))
+	for i, s := range servers {
+		keys[i] = s.Address
+		if len(s.Resolvers) > 0 {
+			keys[i] += "\n" + strings.Join(s.Resolvers, "\n")
+		}
+	}
+	return &persistence{db: db, scope: sha256.Sum256([]byte(strings.Join(keys, "\x00"))), pending: make(map[transport.Question]*change), limit: limit}
 }
 
 func keyBytes(key transport.Question) []byte {
@@ -45,7 +55,7 @@ func keyBytes(key transport.Question) []byte {
 func (d *persistence) enqueue(key transport.Question, v *record) {
 	size := int64(128 + len(key.Name))
 	if v != nil {
-		size += int64(v.reply.Size())
+		size += int64(v.reply.Size() + cap(v.extra)*48)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -54,6 +64,7 @@ func (d *persistence) enqueue(key transport.Question, v *record) {
 		delete(d.pending, key)
 	}
 	if size > d.limit-d.used {
+		d.sweep = true
 		return
 	}
 	d.used += size
@@ -92,7 +103,9 @@ func (d *persistence) restore(r *Resolver) error {
 				v.until = until
 			}
 			if now.Before(v.until) {
-				r.cache.Set(m.Key(), v, v.until)
+				if !r.cache.Set(m.Key(), v, v.until) {
+					d.enqueue(m.Key(), nil)
+				}
 			}
 		}
 		return nil
@@ -198,6 +211,18 @@ func (d *persistence) flush() error {
 		}
 		n -= len(batch)
 	}
+	d.mu.Lock()
+	sweep := d.sweep
+	d.sweep = false
+	d.mu.Unlock()
+	if sweep && d.cache != nil {
+		if err := d.reconcile(); err != nil {
+			d.mu.Lock()
+			d.sweep = true
+			d.mu.Unlock()
+			return err
+		}
+	}
 	return nil
 }
 
@@ -298,6 +323,63 @@ func clearCache(ctx context.Context, db *kv.DB) {
 			if len(keys) < 256 {
 				break
 			}
+		}
+	}
+}
+
+func (d *persistence) reconcile() error {
+	var start []byte
+	for {
+		var stale [][]byte
+		n := 0
+		err := d.db.View(func(tx *kv.Tx) error {
+			b := tx.Bucket(records)
+			if b == nil {
+				return nil
+			}
+			for k, v := range b.From(start) {
+				n++
+				if len(k) >= 4 && len(v) >= 56 {
+					key := transport.Question{Type: binary.BigEndian.Uint16(k), Class: binary.BigEndian.Uint16(k[2:]), Name: string(k[4:])}
+					d.cache.mu.Lock()
+					e := d.cache.items[key]
+					keep := e != nil && uint64(e.value.at.UnixNano()) == binary.BigEndian.Uint64(v[8:]) && bytes.Equal(v[24:56], d.scope[:])
+					d.cache.mu.Unlock()
+					if !keep {
+						stale = append(stale, bytes.Clone(k))
+					}
+				}
+				if n == 256 {
+					start = append(bytes.Clone(k), 0)
+					break
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(stale) > 0 {
+			err = d.db.Update(func(tx *kv.Tx) error {
+				b, index := tx.Bucket(records), tx.Bucket(expiry)
+				for _, key := range stale {
+					if v := b.Get(key); len(v) >= 8 && index != nil {
+						if err := index.Delete(append(bytes.Clone(v[:8]), key...)); err != nil {
+							return err
+						}
+					}
+					if err := b.Delete(key); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		if n < 256 {
+			return nil
 		}
 	}
 }

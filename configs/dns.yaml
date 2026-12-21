@@ -12,15 +12,19 @@ dns:
   servers:
     - https://1.1.1.1/dns-query
     - h3://1.1.1.1/dns-query
-    - quic://dns.adguard-dns.com
+    - address: quic://dns.adguard-dns.com
+      resolvers:
+        - https://1.1.1.1/dns-query
+        - https://1.0.0.1/dns-query
   query-timeout: 3s
   cache:
     enabled: true
+    max-entries: 65536
+    max-memory: 64MiB
     negative-ttl-max: 30s
     prefetch:
       enabled: false
       remaining-ttl-ratio: 0.1
-      domains: [www.example.com, static.example.net]
       jitter: 2s
       retry-interval: 30s
     optimistic:
@@ -28,6 +32,7 @@ dns:
       max-stale: 5m
       retry-interval: 30s
 route:
+  multi-dns-dial: false
   rules:
     - domain-suffix: [denied.example]
       action: reject

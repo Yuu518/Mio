@@ -20,7 +20,6 @@ import (
 	"mio/dns/transport"
 	logging "mio/log"
 	"mio/option"
-	"mio/route/rule"
 	"mio/service/accounting"
 	"mio/service/panel"
 	"mio/service/panel/xboard"
@@ -126,7 +125,7 @@ func StartContext(parent context.Context, c option.Options, lookup adapter.Looku
 	s.closeDone = make(chan struct{})
 	s.current.Store(p)
 	if err = p.table.Prepare(ctx, db); err == nil {
-		err = r.Start(db, c.State.StoreDNS, func() *rule.Table { return s.current.Load().table })
+		err = r.Start(db, c.State.StoreDNS)
 	}
 	if err == nil {
 		err = s.startDNS()

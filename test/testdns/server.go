@@ -22,9 +22,10 @@ type Reply struct {
 	Code    int
 	TTL     uint32
 	Address string
+	Alias   string
 }
 
-func Serve(t *testing.T, reply func(name string, typ uint16) Reply) string {
+func Serve(t testing.TB, reply func(name string, typ uint16) Reply) string {
 	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -45,6 +46,11 @@ func Serve(t *testing.T, reply func(name string, typ uint16) Reply) string {
 		} else if r.TTL > 0 {
 			hdr.Rrtype = dns.TypeSOA
 			m.Ns = []dns.RR{&dns.SOA{Hdr: hdr, Ns: "ns.example.", Mbox: "admin.example.", Minttl: r.TTL}}
+		}
+		if r.Alias != "" {
+			hdr.Rrtype = dns.TypeCNAME
+			hdr.Ttl = 60
+			m.Answer = append(m.Answer, &dns.CNAME{Hdr: hdr, Target: dns.Fqdn(r.Alias)})
 		}
 		w.WriteMsg(m)
 	})}
