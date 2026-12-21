@@ -5,8 +5,8 @@ import (
 	"net"
 	"time"
 
-	hy "github.com/apernet/hysteria/core/v2/server"
-	"github.com/apernet/hysteria/extras/v2/obfs"
+	qtls "github.com/sagernet/sing-quic"
+	hy "github.com/sagernet/sing-quic/hysteria2"
 
 	"mio/config"
 	"mio/protocol"
@@ -45,39 +45,14 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, _ protocol.Handle)
 	if q.Streams < 8 || q.Streams > 1<<20 || q.Idle < 4*time.Second || q.Idle > 120*time.Second || q.StreamWindow < 16384 || q.ConnWindow < q.StreamWindow || q.ConnWindow > 1<<34 || in.UpMbps < 0 || in.DownMbps < 0 || in.UpMbps > 1e9 || in.DownMbps > 1e9 {
 		return nil, errors.New("invalid QUIC limits")
 	}
-	obfsKey := c.Obfs
-	in.Users = nil
+	opts := hy.ServiceOptions{
+		SendBPS: uint64(in.DownMbps) * 125000, ReceiveBPS: uint64(in.UpMbps) * 125000,
+		UDPDisabled: !in.Allows("udp"), SalamanderPassword: c.Obfs,
+		QUICOptions: qtls.QUICOptions{MaxConcurrentStreams: int(q.Streams), IdleTimeout: q.Idle, StreamReceiveWindow: uint64(q.StreamWindow), ConnectionReceiveWindow: uint64(q.ConnWindow)},
+	}
 	return protocol.Passwords(c, func(key protocol.Credential) string { return key.Key }, func(auth func(string) int64) *protocol.Server {
 		return &protocol.Server{Authenticate: auth, Listen: func(conn net.PacketConn, h protocol.Host) (protocol.Listener, error) {
-			conn = wrapSocket(conn)
-			if obfsKey != "" {
-				wrapped, err := obfs.WrapPacketConnSalamander(conn, []byte(obfsKey))
-				if err != nil {
-					return nil, err
-				}
-				conn = wrapped
-			}
-			bridge := endpoint{h}
-			return hy.NewServer(&hy.Config{
-				Conn: conn, Authenticator: bridge, Outbound: bridge, DisableUDP: !in.Allows("udp"), UDPIdleTimeout: max(2*time.Second, min(600*time.Second, h.Idle)),
-				TLSConfig:       hy.TLSConfig{GetCertificate: h.Certificate, GetECHKeys: h.ECH},
-				QUICConfig:      hy.QUICConfig{MaxIncomingStreams: q.Streams, MaxIdleTimeout: q.Idle, InitialStreamReceiveWindow: uint64(q.StreamWindow), MaxStreamReceiveWindow: uint64(q.StreamWindow), InitialConnectionReceiveWindow: uint64(q.ConnWindow), MaxConnectionReceiveWindow: uint64(q.ConnWindow)},
-				BandwidthConfig: hy.BandwidthConfig{MaxTx: uint64(in.DownMbps) * 125000, MaxRx: uint64(in.UpMbps) * 125000},
-			})
+			return listen(conn, h, opts)
 		}}
 	})
 }
-
-type endpoint struct{ host protocol.Host }
-
-func (e endpoint) Authenticate(_ net.Addr, key string, _ uint64) (bool, string) {
-	id := e.host.Authenticate(key)
-	return id != "", id
-}
-func (e endpoint) TCP(info *hy.RequestInfo, addr string) (net.Conn, error) {
-	return e.host.TCP(info.AuthID, config.Host(info.ClientAddr), addr)
-}
-func (e endpoint) UDP(info *hy.RequestInfo, _ string) (hy.UDPConn, error) {
-	return e.host.UDP(info.AuthID, config.Host(info.ClientAddr))
-}
-func (e endpoint) CheckUDP(_ *hy.RequestInfo, _ string) error { return nil }

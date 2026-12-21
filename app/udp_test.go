@@ -519,6 +519,66 @@ func TestSnellCredentials(t *testing.T) {
 	}
 }
 
+func TestHysteriaCredentialRotation(t *testing.T) {
+	cfg, tc := fixture(t, "vless")
+	in := &cfg.Inbounds[0]
+	in.Protocol = "hysteria2"
+	in.Users[0].Password, in.Users[0].UUID = in.Users[0].UUID, ""
+	second := filepath.Join(filepath.Dir(in.Users[0].Password), "second")
+	check(t, os.WriteFile(second, []byte("other"), 0600))
+	in.Users = append(in.Users, config.User{ID: 2, Name: "bob", Password: second})
+	s, err := Start(cfg, builtin.Lookup)
+	check(t, err)
+	defer s.Close()
+	pc := s.ports[loopback].pc
+	addr := pc.LocalAddr()
+	dst := echo(t).String()
+	first, err := testclient.Connect(addr, tc, testUUID, "")
+	check(t, err)
+	defer first.Close()
+	old, err := testclient.Connect(addr, tc, "other", "")
+	check(t, err)
+	defer old.Close()
+	stream := func(client *testclient.Hysteria) net.Conn {
+		t.Helper()
+		c, err := client.TCP(dst)
+		check(t, err)
+		check(t, c.SetDeadline(time.Now().Add(4*time.Second)))
+		exchange(t, c, []byte("hello"))
+		return c
+	}
+	a, b := stream(first), stream(old)
+	defer a.Close()
+	defer b.Close()
+	check(t, os.WriteFile(second, []byte("rotated"), 0600))
+	adapter, err := builtin.Lookup(in.Protocol)
+	check(t, err)
+	cred, err := adapter.Read(*in)
+	check(t, err)
+	next := *s.current.Load()
+	n, err := makeNode(*in, cred, next.nodes[loopback], adapter, nil)
+	check(t, err)
+	next.nodes = map[string]*node{loopback: n}
+	check(t, s.apply(&next))
+	if pc != s.ports[loopback].pc {
+		t.Fatal("UDP socket was replaced")
+	}
+	if bad, err := testclient.Connect(addr, tc, "other", ""); err == nil {
+		bad.Close()
+		t.Fatal("old credential accepted")
+	}
+	updated, err := testclient.Connect(addr, tc, "rotated", "")
+	check(t, err)
+	defer updated.Close()
+	stream(updated).Close()
+	exchange(t, a, []byte("still active"))
+	stream(first).Close()
+	check(t, b.SetReadDeadline(time.Now().Add(time.Second)))
+	if _, err = b.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Fatal("old stream still active", err)
+	}
+}
+
 func TestHysteria(t *testing.T) {
 	for _, obfs := range []string{"", "salamander"} {
 		t.Run("hysteria2-"+obfs, func(t *testing.T) {

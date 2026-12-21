@@ -150,10 +150,10 @@ func TestUDPAdmissionAndReclamation(t *testing.T) {
 	h := s.host(loopback, s.current.Load().nodes[loopback].serve)
 	auth := h.Authenticate(testUUID)
 	ip := netip.MustParseAddr("192.0.2.1")
-	conn, err := h.UDP(auth, ip)
+	conn, err := s.openUDP(loopback, auth, ip, nil)
 	check(t, err)
 	defer conn.Close()
-	if extra, err := h.UDP(auth, ip); err == nil {
+	if extra, err := s.openUDP(loopback, auth, ip, nil); err == nil {
 		extra.Close()
 		t.Fatal("ignored user limit")
 	}
@@ -172,7 +172,7 @@ func TestUDPAdmissionAndReclamation(t *testing.T) {
 	if s.queued.Load() != 0 || s.sockets.Load() != 0 {
 		t.Fatal("UDP resources retained")
 	}
-	conn, err = h.UDP(auth, ip)
+	conn, err = s.openUDP(loopback, auth, ip, nil)
 	check(t, err)
 	check(t, conn.Close())
 }

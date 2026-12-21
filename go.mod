@@ -3,7 +3,6 @@ module mio
 go 1.27.5
 
 require (
-	github.com/anytls/sing-anytls v0.0.13
 	github.com/apernet/hysteria/core/v2 v2.14.1
 	github.com/apernet/hysteria/extras/v2 v2.14.1
 	github.com/coder/websocket v1.8.16
@@ -14,7 +13,9 @@ require (
 	github.com/libdns/libdns v1.1.1
 	github.com/miekg/dns v1.1.74
 	github.com/quic-go/quic-go v0.66.0
+	github.com/sagernet/quic-go v0.66.0-sing-box-mod.1
 	github.com/sagernet/sing v0.9.7-0.20261215065026-5380e42d66c5
+	github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1
 	github.com/sagernet/sing-mux v0.3.9
 	github.com/sagernet/sing-quic v0.7.1
 	github.com/sagernet/sing-shadowsocks v0.2.9-0.20261213145502-4f499931b16e
@@ -39,12 +40,18 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/go-ole/go-ole v1.3.0
 	github.com/google/btree v1.1.3
+	github.com/google/gopacket v1.1.19
 	github.com/gorilla/websocket v1.5.3
 	github.com/hashicorp/yamux v0.1.2
+	github.com/huin/goupnp v1.2.0
+	github.com/jackpal/go-nat-pmp v1.0.2
 	github.com/juju/ratelimit v1.0.2
 	github.com/klauspost/compress v1.21.0
 	github.com/klauspost/cpuid/v2 v2.4.2
+	github.com/koron/go-ssdp v0.0.4
 	github.com/kr/pretty v0.3.1
+	github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138
+	github.com/libp2p/go-netroute v0.2.1
 	github.com/lufia/plan9stats v0.0.0-20261101121723-be84dd9509a0
 	github.com/metacubex/utls v1.8.8
 	github.com/molecule-man/go-brrr v1.2.0
@@ -52,7 +59,6 @@ require (
 	github.com/power-devops/perfstat v0.0.0-20260916203055-22a1a467d9f0
 	github.com/quic-go/qpack v0.6.0
 	github.com/refraction-networking/utls v1.8.3-0.20261108164504-a13c59ffe98b
-	github.com/sagernet/quic-go v0.66.0-sing-box-mod.1
 	github.com/sagernet/smux v1.5.50-sing-box-mod.1
 	github.com/stretchr/objx v0.9.0
 	github.com/stretchr/testify v1.12.1

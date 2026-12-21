@@ -9,10 +9,10 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/anytls/sing-anytls"
 	"github.com/coder/websocket"
 	"github.com/enfein/mieru/v3/apis/client"
 	pb "github.com/enfein/mieru/v3/pkg/appctl/appctlpb"
+	"github.com/sagernet/sing-anytls"
 	vmess "github.com/sagernet/sing-vmess"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
@@ -51,11 +51,11 @@ func Trojan(raw net.Conn, dst netip.AddrPort, key string) error {
 	return err
 }
 func AnyTLS(ctx context.Context, raw net.Conn, dst netip.AddrPort, key string) (net.Conn, func(), error) {
-	c, err := anytls.NewClient(ctx, anytls.ClientConfig{Password: key, Logger: logger.NOP(), DisableReuse: true, IdleSessionTimeout: time.Minute, IdleSessionCheckInterval: time.Minute, DialOut: func(context.Context) (net.Conn, error) { return raw, nil }})
+	c, err := anytls.NewClient(anytls.ClientOptions{Password: key, Logger: logger.NOP(), DisableReuse: true, IdleSessionTimeout: time.Minute, IdleSessionCheckInterval: time.Minute, DialOut: func(context.Context) (net.Conn, error) { return raw, nil }})
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := c.CreateProxy(ctx, M.SocksaddrFromNetIP(dst))
+	conn, err := c.DialContext(ctx, M.SocksaddrFromNetIP(dst))
 	return conn, func() { c.Close() }, err
 }
 func Mieru(ctx context.Context, addr, dst netip.AddrPort, username, password, transport string) (net.Conn, func(), error) {

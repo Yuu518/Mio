@@ -60,7 +60,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 		o := opts
 		o.Context = ctx
 		o.UDPTimeout = host.Idle
-		o.TLSConfig = &tlsConfig{cfg: &tls.Config{GetCertificate: host.Certificate, GetEncryptedClientHelloKeys: host.ECH, NextProtos: alpn, MinVersion: tls.VersionTLS13}}
+		o.TLSConfig = &singbridge.TLSConfig{Config: &tls.Config{GetCertificate: host.Certificate, GetEncryptedClientHelloKeys: host.ECH, NextProtos: alpn, MinVersion: tls.VersionTLS13}}
 		o.Handler = singbridge.Handler{Handle: h, Native: host.Stream}
 		svc, err := tuic.NewService[int64](o)
 		if err != nil {

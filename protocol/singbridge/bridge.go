@@ -134,6 +134,10 @@ func (h Handler) NewConnection(ctx context.Context, c net.Conn, m M.Metadata) er
 
 type packets struct{ N.PacketConn }
 
+func Datagrams(c N.PacketConn) protocol.Datagrams {
+	return packets{c}
+}
+
 func PacketConnection(d protocol.Datagrams) N.PacketConn {
 	p, _ := d.(packets)
 	return p.PacketConn
@@ -171,7 +175,7 @@ func (h Handler) udp(ctx context.Context, c N.PacketConn, src M.Socksaddr) error
 	if !ok || id <= 0 || h.Packet == nil {
 		return errors.New("missing packet handler or user")
 	}
-	return h.Packet(protocol.WithSourcePort(ctx, src.Port), id, src.Addr.Unmap(), packets{c})
+	return h.Packet(protocol.WithSourcePort(ctx, src.Port), id, src.Addr.Unmap(), Datagrams(c))
 }
 func (h Handler) NewPacketConnectionEx(ctx context.Context, c N.PacketConn, src, _ M.Socksaddr, done N.CloseHandlerFunc) {
 	err := h.udp(ctx, c, src)

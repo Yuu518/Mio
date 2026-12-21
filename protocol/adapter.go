@@ -50,6 +50,7 @@ type Server struct {
 	Packet       func(context.Context, net.PacketConn) PacketHandler
 	Listen       func(net.PacketConn, Host) (Listener, error)
 	Authenticate func(string) int64
+	Passwords    iter.Seq2[string, int64]
 }
 type Listener interface {
 	Serve() error
@@ -62,8 +63,9 @@ type Host struct {
 	Packet       func(context.Context, int64, netip.Addr, Datagrams) error
 	Certificate  func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 	Authenticate func(string) string
+	Current      func() *Server
 	TCP          func(string, netip.Addr, string) (net.Conn, error)
-	UDP          func(string, netip.Addr) (Datagrams, error)
+	UDP          func(string, netip.Addr, Datagrams) error
 	Idle         time.Duration
 }
 type Datagrams interface {

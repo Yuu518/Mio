@@ -19,6 +19,7 @@ import (
 
 	"mio/config"
 	"mio/protocol"
+	"mio/protocol/singbridge"
 )
 
 func TestTUIC(t *testing.T) {
@@ -57,7 +58,7 @@ func TestTUIC(t *testing.T) {
 	defer l.Close()
 	var uuid [16]byte
 	hex.Decode(uuid[:], []byte(strings.ReplaceAll(key, "-", "")))
-	tc := &tlsConfig{cfg: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", NextProtos: []string{"h3"}}}
+	tc := &singbridge.TLSConfig{Config: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", NextProtos: []string{"h3"}}}
 	cli, err := tuic.NewClient(tuic.ClientOptions{Context: t.Context(), Dialer: N.SystemDialer, ServerAddress: M.SocksaddrFromNet(addr), TLSConfig: tc, UUID: uuid, Password: "tuic-password", Heartbeat: time.Second})
 	if err != nil {
 		t.Fatal(err)

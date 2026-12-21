@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anytls/sing-anytls"
 	mieruclient "github.com/enfein/mieru/v3/apis/client"
 	mierucommon "github.com/enfein/mieru/v3/apis/common"
 	pb "github.com/enfein/mieru/v3/pkg/appctl/appctlpb"
+	"github.com/sagernet/sing-anytls"
 	mux "github.com/sagernet/sing-mux"
 	tuic "github.com/sagernet/sing-quic/tuic"
 	"github.com/sagernet/sing-shadowsocks/shadowaead"
@@ -1011,7 +1011,7 @@ func (e *Endpoint) DialTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, f
 		var closers []func()
 		var closersMu chan struct{} = make(chan struct{}, 1)
 		closersMu <- struct{}{}
-		ac, err := anytls.NewClient(ctx, anytls.ClientConfig{
+		ac, err := anytls.NewClient(anytls.ClientOptions{
 			Password:                 e.opts.Password,
 			Logger:                   logger.NOP(),
 			DisableReuse:             !e.opts.AnyTLSReuse,
@@ -1033,7 +1033,7 @@ func (e *Endpoint) DialTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, f
 		}
 		dctx, cancel := context.WithTimeout(ctx, e.timeout)
 		defer cancel()
-		c, err := ac.CreateProxy(dctx, M.SocksaddrFromNetIP(dst))
+		c, err := ac.DialContext(dctx, M.SocksaddrFromNetIP(dst))
 		cleanup := func() {
 			ac.Close()
 			<-closersMu
@@ -1282,7 +1282,7 @@ func (e *Endpoint) DialUDP(ctx context.Context, dst netip.AddrPort) (net.PacketC
 		var closers []func()
 		var closersMu chan struct{} = make(chan struct{}, 1)
 		closersMu <- struct{}{}
-		ac, err := anytls.NewClient(ctx, anytls.ClientConfig{
+		ac, err := anytls.NewClient(anytls.ClientOptions{
 			Password:                 e.opts.Password,
 			Logger:                   logger.NOP(),
 			DisableReuse:             !e.opts.AnyTLSReuse,
@@ -1312,7 +1312,7 @@ func (e *Endpoint) DialUDP(ctx context.Context, dst netip.AddrPort) (net.PacketC
 		}
 		dctx, cancel := context.WithTimeout(ctx, e.timeout)
 		defer cancel()
-		stream, err := ac.CreateProxy(dctx, uot.RequestDestination(uot.Version))
+		stream, err := ac.DialContext(dctx, uot.RequestDestination(uot.Version))
 		if err != nil {
 			cleanup()
 			return nil, nil, err

@@ -69,6 +69,13 @@ func (s *Server) host(addr string, service *protocol.Server) protocol.Host {
 			return n.tls.EncryptedClientHelloKeys, nil
 		},
 		Certificate: s.certificate(addr),
+		Current: func() *protocol.Server {
+			n := s.current.Load().nodes[addr]
+			if n == nil || !n.expires.IsZero() && !time.Now().Before(n.expires) {
+				return nil
+			}
+			return n.serve
+		},
 		Authenticate: func(password string) string {
 			n := s.current.Load().nodes[addr]
 			if n == nil || n.serve.Authenticate == nil || !n.expires.IsZero() && !time.Now().Before(n.expires) {
@@ -109,14 +116,23 @@ func (s *Server) host(addr string, service *protocol.Server) protocol.Host {
 			}
 			return c, nil
 		},
-		UDP: func(identity string, ip netip.Addr) (protocol.Datagrams, error) {
-			f, err := s.authenticated(addr, identity, ip, "udp")
+		UDP: func(identity string, ip netip.Addr, local protocol.Datagrams) error {
+			a, err := s.openUDP(addr, identity, ip, local)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			return newAssociation(f, nil), nil
+			a.forwardRequests()
+			return a.Close()
 		},
 	}
+}
+
+func (s *Server) openUDP(addr, identity string, ip netip.Addr, local protocol.Datagrams) (*association, error) {
+	f, err := s.authenticated(addr, identity, ip, "udp")
+	if err != nil {
+		return nil, err
+	}
+	return newAssociation(f, local), nil
 }
 
 func (n *node) needsTCP() bool {

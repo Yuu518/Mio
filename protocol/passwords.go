@@ -58,6 +58,9 @@ func (p passwordIndex) update(c Credentials) (*Server, error) {
 	}
 	p.users = c.Indexed
 	server := p.build(p.keys.Get)
+	if server.Authenticate != nil {
+		server.Passwords = p.keys.All()
+	}
 	if c.Users == nil {
 		server.Rekey = p.update
 	}

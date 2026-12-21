@@ -4,8 +4,7 @@ import (
 	"errors"
 	"math"
 
-	"github.com/anytls/sing-anytls"
-	"github.com/anytls/sing-anytls/padding"
+	"github.com/sagernet/sing-anytls"
 	"github.com/sagernet/sing/common/logger"
 
 	"mio/config"
@@ -26,18 +25,11 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 	if err != nil {
 		return nil, err
 	}
-	users := make([]anytls.User, len(ids))
-	names := make(map[string]int64, len(ids))
-	for i, id := range ids {
-		users[i] = anytls.User{Name: keys[i], Password: keys[i]}
-		names[keys[i]] = id
-	}
-	scheme := padding.DefaultPaddingScheme
-	if len(in.Padding) > 0 {
-		scheme = []byte(in.Padding)
-	}
-	svc, err := anytls.NewService(anytls.ServiceConfig{Users: users, Logger: logger.NOP(), Handler: singbridge.Handler{Handle: h, Names: names}, PaddingScheme: scheme})
+	svc, err := anytls.NewMultiService[int64](anytls.ServiceOptions{Logger: logger.NOP(), Handler: singbridge.Handler{Handle: h}, PaddingScheme: []byte(in.Padding)})
 	if err != nil {
+		return nil, err
+	}
+	if err := svc.UpdateUsers(ids, keys); err != nil {
 		return nil, err
 	}
 	server := singbridge.Wrap(svc)
