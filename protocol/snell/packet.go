@@ -8,12 +8,12 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
-	"mio/protocol"
+	"mio/adapter"
 	"mio/protocol/singbridge"
 )
 
 type packets struct {
-	protocol.Datagrams
+	adapter.Datagrams
 	cached     *bufio.CachedPacketConn
 	reader     N.PacketReadWaiter
 	last       M.Socksaddr
@@ -25,7 +25,7 @@ type packets struct {
 	reply      *buf.Buffer
 }
 
-func packetStream(local protocol.Datagrams) protocol.Datagrams {
+func packetStream(local adapter.Datagrams) adapter.Datagrams {
 	c, ok := singbridge.PacketConnection(local).(*bufio.CachedPacketConn)
 	if !ok {
 		return local
@@ -37,7 +37,7 @@ func packetStream(local protocol.Datagrams) protocol.Datagrams {
 	return &packets{Datagrams: local, cached: c, reader: w, head: N.CalculateFrontHeadroom(c.PacketConn), tail: N.CalculateRearHeadroom(c.PacketConn)}
 }
 
-func (p *packets) ReadDatagram() (protocol.DatagramBuffer, string, error) {
+func (p *packets) ReadDatagram() (adapter.DatagramBuffer, string, error) {
 	var b *buf.Buffer
 	var dst M.Socksaddr
 	if initial := p.cached.ReadCachedPacket(); initial != nil {

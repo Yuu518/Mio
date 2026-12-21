@@ -10,13 +10,13 @@ import (
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 
-	"mio/config"
-	"mio/protocol"
+	"mio/adapter"
+	"mio/option"
 )
 
 type sessionContext struct{}
 
-func Multiplex(opt config.Multiplex, h protocol.Handle) (protocol.Handle, error) {
+func Multiplex(opt option.Multiplex, h adapter.Handle) (adapter.Handle, error) {
 	if !opt.Enabled {
 		return h, nil
 	}
@@ -39,7 +39,7 @@ func Multiplex(opt config.Multiplex, h protocol.Handle) (protocol.Handle, error)
 		return h, err
 	}
 	direct := h.Stream
-	h.Stream = func(ctx context.Context, id int64, conn net.Conn, dst protocol.Destination) error {
+	h.Stream = func(ctx context.Context, id int64, conn net.Conn, dst adapter.Destination) error {
 		if dst.Domain != mux.Destination.Fqdn || dst.Port != mux.Destination.Port {
 			return direct(ctx, id, conn, dst)
 		}

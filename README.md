@@ -198,11 +198,16 @@ V2 自动识别认证方式、配置格式和流量回执，无需增加配置�
 
 ## 验证与待办
 
+在仓库根目录执行 `go test ./...` 可运行全部测试。`test/_packages/` 按源码包路径存放需要访问包内成员的测试，`test/overlay.json` 将这些文件映射回对应的包。新增或重命名这类文件时同步更新映射，`test/architecture_test.go` 会检查遗漏。仅依赖公开接口的测试可直接放在 `test/` 或相应的子目录。
+
+单独测试某个源码包、筛选用例、运行基准或启用竞态检测时，显式传入映射，让 Go 直接将参数应用到目标包。
+
 ```sh
-go vet ./...
-go test -mod=readonly -race -count=5 -shuffle=on ./...
-go test -run '^$' -bench '^Benchmark(ParallelRelay|BusyRelay|Relay)$' -benchtime=7s -benchmem ./relay
-go test -run '^$' -bench '^Benchmark(Acquire|Checkpoint|FlowChurn|UDPReply|SnellRelay|RuleScan)$' -benchmem ./accounting ./app ./route
+go vet '-overlay=test/overlay.json' ./...
+go test '-overlay=test/overlay.json' -run '^TestOfflineBillingRecovery$' ./server
+go test '-overlay=test/overlay.json' -mod=readonly -race -count=5 -shuffle=on ./...
+go test '-overlay=test/overlay.json' -run '^$' -bench '^Benchmark(ParallelRelay|BusyRelay|Relay)$' -benchtime=7s -benchmem ./common/relay
+go test '-overlay=test/overlay.json' -run '^$' -bench '^Benchmark(Acquire|Checkpoint|FlowChurn|UDPReply|SnellRelay|RuleScan)$' -benchmem ./service/accounting ./server ./route/rule
 ```
 
 测试在回环地址启动客户端、目标端、DNS 和模拟面板，使用临时状态库。竞态检测需要支持 cgo 的工具链。TCP 基准比较单路、16 路以及 16 路叠加 4080 名模拟用户计量的场景。压力测试的写入间隔分别为 10、10 和 100 毫秒。Snell 6 基准单独测量加密链路的上传和下载。所有回环测试都不经过物理网卡。
@@ -211,20 +216,23 @@ go test -run '^$' -bench '^Benchmark(Acquire|Checkpoint|FlowChurn|UDPReply|Snell
 
 ## 目录
 
-命令入口把协议查找函数传给应用。核心通过 `protocol.Adapter` 读取凭据、构造服务并接收已认证的连接和目标地址。只有 `protocol/` 下的子包可以导入 sing 系列库。第三方基础库封装在 `adapter/`。根目录的 `architecture_test.go` 检查生产代码与测试代码的导入边界。
+命令入口将 `include.Lookup` 传给 `mio.Check` 或 `mio.StartContext`。核心通过 `adapter.Inbound` 读取凭据、构造服务并接收已认证的连接和目标地址。支持出站的协议还实现 `adapter.Connector`。只有协议实现、对应的包内测试和 `test/client` 可以直接导入 sing 系列库。`test/architecture_test.go` 检查第三方依赖、具体协议和测试包的导入范围。
 
 | 路径 | 职责 |
 | --- | --- |
-| `cmd/mio` | 启动、配置检查、变更监听、退出信号 |
-| `app` | 监听器、会话、授权更新与资源生命周期 |
-| `config` | YAML 配置结构、默认值和资源约束 |
-| `protocol`、`protocol/builtin` | 协议接口与内置适配器注册 |
-| `protocol/<协议名>` | 每个协议单独实现认证和服务端适配 |
-| `protocol/singbridge`、`protocol/testclient` | sing 类型转换、回环测试客户端 |
-| `adapter` | DNS、数据库、UUID、限速、YAML、系统指标、HTTP/2、WebSocket 和 ACME |
-| `route`、`dialer` | 访问策略、规则集更新、出口与并发拨号 |
-| `resolver`、`expiringmap` | 多上游解析、刷新、持久化和主动到期 |
-| `relay` | 转发、限速和缓冲预算 |
-| `accounting` | 单库检查点与待上报批次 |
-| `panel/xboard` | 面板接口、配置转换与回执 |
-| `userindex` | 用户索引、分区写时复制与版本差异比较 |
+| `cmd/mio` | 命令解析、配置检查、运行和退出信号 |
+| 根包 `mio` | 对外提供 `Check`、`Start`、`StartContext` 和 `Server` |
+| `server` | 启停、节点发布、监听器、会话管理、证书轮换和资源回收 |
+| `option`、`constant` | YAML 配置结构、默认值、资源约束和公共常量 |
+| `adapter`、`include` | 入站、出站和连接接口，以及内置协议注册 |
+| `protocol/<协议名>`、`protocol/singbridge` | 协议实现和 sing 类型转换 |
+| `common/listener`、`common/tls` | 监听器、证书加载和 ECH 密钥解析 |
+| `transport` | HTTP/2、WebSocket、SIP003 和 Xray 传输 |
+| `route`、`route/rule` | 连接路由、TCP 转发、UDP 目标校验、规则匹配和规则集更新 |
+| `common/dialer`、`common/relay`、`common/bittorrent` | 并发拨号、限速、缓冲预算和 BT 检测 |
+| `dns`、`dns/transport` | 多上游解析、缓存持久化、DNS 监听和传输 |
+| `log` | 日志格式、告警限频、异步写入和文件轮换 |
+| `service/accounting` | 单库检查点与待上报批次 |
+| `service/panel`、`service/panel/xboard` | 面板同步、设备计数、离线恢复、配置转换、上报与回执 |
+| `common/userindex`、`common/expiringmap` | 用户索引、版本差异比较和主动到期 |
+| `test` | 公开接口测试、包内测试与基准、依赖边界检查、回环客户端和模拟 DNS |

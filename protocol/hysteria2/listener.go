@@ -16,12 +16,12 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
-	"mio/protocol"
+	"mio/adapter"
 	"mio/protocol/singbridge"
 )
 
 type listener struct {
-	host    protocol.Host
+	host    adapter.Host
 	pc      net.PacketConn
 	cancel  context.CancelFunc
 	options hy.ServiceOptions
@@ -36,7 +36,7 @@ type generation struct {
 	service *hy.Service[string]
 }
 
-func listen(pc net.PacketConn, host protocol.Host, opts hy.ServiceOptions) (*listener, error) {
+func listen(pc net.PacketConn, host adapter.Host, opts hy.ServiceOptions) (*listener, error) {
 	ctx, cancel := context.WithCancel(host.Context)
 	opts.Context = ctx
 	opts.Logger = logger.NOP()
@@ -73,7 +73,7 @@ func (l *listener) start() error {
 	return nil
 }
 
-func (g *generation) loadUsers(current *protocol.Server) {
+func (g *generation) loadUsers(current *adapter.Server) {
 	var identities, keys []string
 	for key := range current.Passwords {
 		if id := g.parent.host.Authenticate(key); id != "" {
@@ -119,7 +119,7 @@ func (g *generation) Accept(ctx context.Context) (*quic.Conn, error) {
 }
 
 func (l *listener) Serve() error {
-	var current *protocol.Server
+	var current *adapter.Server
 	defer func() { l.active.Close() }()
 	for {
 		c, err := l.quic.Accept(l.options.Context)
@@ -159,7 +159,7 @@ func (l *listener) Close() error {
 	return errors.Join(l.quic.Close(), l.pc.Close())
 }
 
-type handler struct{ host protocol.Host }
+type handler struct{ host adapter.Host }
 
 func (h handler) NewConnectionEx(ctx context.Context, c net.Conn, src, dst M.Socksaddr, done N.CloseHandlerFunc) {
 	defer c.Close()

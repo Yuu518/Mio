@@ -8,7 +8,7 @@ import (
 	"github.com/sagernet/sing/common/buf"
 	N "github.com/sagernet/sing/common/network"
 
-	"mio/protocol"
+	"mio/adapter"
 )
 
 type cachedStream struct {
@@ -82,7 +82,7 @@ func NewChunkReader(c net.Conn) (ChunkReader, bool) {
 	return ChunkReader{reader}, true
 }
 
-func (r ChunkReader) ReadChunk() (protocol.Buffer, error) {
+func (r ChunkReader) ReadChunk() (adapter.Buffer, error) {
 	b, err := r.reader.WaitReadBuffer()
 	if b == nil {
 		return nil, err

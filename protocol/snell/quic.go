@@ -12,14 +12,14 @@ import (
 	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/buf"
 
-	"mio/protocol"
+	"mio/adapter"
 )
 
 type quicProxy struct {
 	sessions *quicSessions
 	service  quicService
 	single   int64
-	handle   protocol.Handle
+	handle   adapter.Handle
 }
 
 type quicSessions struct {
@@ -40,7 +40,7 @@ type quicConn struct {
 	cancel   context.CancelFunc
 }
 
-func (p *quicProxy) packet(parent context.Context, pc net.PacketConn) protocol.PacketHandler {
+func (p *quicProxy) packet(parent context.Context, pc net.PacketConn) adapter.PacketHandler {
 	s := p.sessions
 	return func(src netip.AddrPort, data []byte) error {
 		if parent.Err() != nil {
@@ -54,7 +54,7 @@ func (p *quicProxy) packet(parent context.Context, pc net.PacketConn) protocol.P
 		ctx := parent
 		if !snell.IsQUICLooking(data[0]) {
 			if len(data) < snell.SaltLen+snell.HeaderCipherLen+snell.AEADTagLen {
-				return protocol.ErrAuthentication
+				return adapter.ErrAuthentication
 			}
 			var err error
 			session, data, err = p.service.ParseQUICProxyInit(data)
@@ -65,7 +65,7 @@ func (p *quicProxy) packet(parent context.Context, pc net.PacketConn) protocol.P
 			if id == 0 {
 				id, _ = auth.UserFromContext[int64](ctx)
 				if id <= 0 {
-					return protocol.ErrAuthentication
+					return adapter.ErrAuthentication
 				}
 			}
 		}
@@ -78,12 +78,12 @@ func (p *quicProxy) packet(parent context.Context, pc net.PacketConn) protocol.P
 		}
 		if q == nil {
 			if session == nil {
-				return protocol.ErrAuthentication
+				return adapter.ErrAuthentication
 			}
 			if s.active == nil {
 				s.active = make(map[netip.AddrPort]*quicConn)
 			}
-			ctx, cancel := context.WithCancel(protocol.WithSourcePort(ctx, src.Port()))
+			ctx, cancel := context.WithCancel(adapter.WithSourcePort(ctx, src.Port()))
 			q = &quicConn{
 				sessions: s, session: session, pc: pc, src: src, user: id,
 				target: session.Target().String(), packets: make(chan *buf.Buffer, 128),
@@ -108,7 +108,7 @@ func (q *quicConn) enqueue(data []byte) {
 	q.packets <- b
 }
 
-func (q *quicConn) run(handle protocol.Handle) {
+func (q *quicConn) run(handle adapter.Handle) {
 	handle.Packet(q.ctx, q.user, q.src.Addr().Unmap(), q)
 	q.Close()
 	for b := range q.packets {
@@ -131,7 +131,7 @@ func (q *quicConn) Close() error {
 	return nil
 }
 
-func (q *quicConn) ReadDatagram() (protocol.DatagramBuffer, string, error) {
+func (q *quicConn) ReadDatagram() (adapter.DatagramBuffer, string, error) {
 	b, ok := <-q.packets
 	if !ok {
 		return nil, "", net.ErrClosed

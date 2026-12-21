@@ -14,19 +14,19 @@ import (
 	"github.com/sagernet/sing/common/uot"
 	"github.com/sagernet/sing/protocol/socks"
 
-	"mio/config"
-	"mio/protocol"
+	"mio/adapter"
+	"mio/option"
 )
 
 type Service interface {
 	NewConnection(context.Context, net.Conn, M.Socksaddr, N.CloseHandlerFunc) error
 }
 
-func Wrap(s Service) *protocol.Server {
+func Wrap(s Service) *adapter.Server {
 	return WrapUser(s, 0)
 }
-func WrapUser(s Service, id int64) *protocol.Server {
-	return &protocol.Server{TCP: func(ctx context.Context, c net.Conn) error {
+func WrapUser(s Service, id int64) *adapter.Server {
+	return &adapter.Server{TCP: func(ctx context.Context, c net.Conn) error {
 		if id > 0 {
 			ctx = auth.ContextWithUser(ctx, id)
 		}
@@ -35,8 +35,8 @@ func WrapUser(s Service, id int64) *protocol.Server {
 }
 
 type Handler struct {
-	Native func(context.Context, int64, netip.Addr, net.Conn, protocol.Destination) error
-	protocol.Handle
+	Native func(context.Context, int64, netip.Addr, net.Conn, adapter.Destination) error
+	adapter.Handle
 	Names     map[string]int64
 	anonymous int64
 }
@@ -52,7 +52,7 @@ func (h Handler) user(ctx context.Context) (int64, bool) {
 	}
 	return auth.UserFromContext[int64](ctx)
 }
-func PasswordAuth(in config.Inbound, c protocol.Credentials, h protocol.Handle) (*auth.Authenticator, Handler, error) {
+func PasswordAuth(in option.Inbound, c adapter.Credentials, h adapter.Handle) (*auth.Authenticator, Handler, error) {
 	if in.Authentication == "none" {
 		if len(in.Users) != 1 || in.Users[0].ID <= 0 {
 			return nil, Handler{}, errors.New("anonymous inbound requires one user ID")
@@ -72,8 +72,8 @@ func PasswordAuth(in config.Inbound, c protocol.Credentials, h protocol.Handle) 
 	return auth.NewAuthenticator(users), Handler{Handle: h, Names: names}, nil
 }
 
-func Target(d M.Socksaddr) protocol.Destination {
-	return protocol.Destination{IP: d.Addr.Unmap(), Domain: d.Fqdn, Port: d.Port}
+func Target(d M.Socksaddr) adapter.Destination {
+	return adapter.Destination{IP: d.Addr.Unmap(), Domain: d.Fqdn, Port: d.Port}
 }
 
 func Connected(local, remote net.Conn) (net.Conn, error) {
@@ -116,7 +116,7 @@ func (h Handler) tcp(ctx context.Context, c net.Conn, src, dst M.Socksaddr) erro
 		return h.udp(ctx, uot.NewConn(c, *req), src)
 	}
 	if h.Native != nil {
-		return h.Native(protocol.WithSourcePort(ctx, src.Port), id, src.Addr.Unmap(), c, Target(dst))
+		return h.Native(adapter.WithSourcePort(ctx, src.Port), id, src.Addr.Unmap(), c, Target(dst))
 	}
 	return h.Stream(ctx, id, c, Target(dst))
 }
@@ -134,16 +134,16 @@ func (h Handler) NewConnection(ctx context.Context, c net.Conn, m M.Metadata) er
 
 type packets struct{ N.PacketConn }
 
-func Datagrams(c N.PacketConn) protocol.Datagrams {
+func Datagrams(c N.PacketConn) adapter.Datagrams {
 	return packets{c}
 }
 
-func PacketConnection(d protocol.Datagrams) N.PacketConn {
+func PacketConnection(d adapter.Datagrams) N.PacketConn {
 	p, _ := d.(packets)
 	return p.PacketConn
 }
 
-func PacketWaiter(d protocol.Datagrams) N.PacketReadWaiter {
+func PacketWaiter(d adapter.Datagrams) N.PacketReadWaiter {
 	w, ok := PacketConnection(d).(N.PacketReadWaiter)
 	if !ok || w.InitializeReadWaiter(N.ReadWaitOptions{}) {
 		return nil
@@ -175,7 +175,7 @@ func (h Handler) udp(ctx context.Context, c N.PacketConn, src M.Socksaddr) error
 	if !ok || id <= 0 || h.Packet == nil {
 		return errors.New("missing packet handler or user")
 	}
-	return h.Packet(protocol.WithSourcePort(ctx, src.Port), id, src.Addr.Unmap(), Datagrams(c))
+	return h.Packet(adapter.WithSourcePort(ctx, src.Port), id, src.Addr.Unmap(), Datagrams(c))
 }
 func (h Handler) NewPacketConnectionEx(ctx context.Context, c N.PacketConn, src, _ M.Socksaddr, done N.CloseHandlerFunc) {
 	err := h.udp(ctx, c, src)

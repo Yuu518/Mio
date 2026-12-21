@@ -5,12 +5,12 @@ import (
 	"slices"
 	"sync"
 
-	"mio/protocol"
+	"mio/adapter"
 )
 
 type activity struct {
 	mu    sync.Mutex
-	users protocol.Credentials
+	users adapter.Credentials
 	hits  map[int64]uint64
 }
 
@@ -20,7 +20,7 @@ func (a *activity) record(id int64) {
 	a.mu.Unlock()
 }
 
-func (a *activity) update(users protocol.Credentials, ids []int64, keys []string) *activity {
+func (a *activity) update(users adapter.Credentials, ids []int64, keys []string) *activity {
 	next := &activity{users: users, hits: make(map[int64]uint64)}
 	if a == nil {
 		return next
