@@ -257,7 +257,7 @@ func TestDownloadFrames(t *testing.T) {
 			var counter accounting.Counter
 			var server *protocol.Server
 			handle := protocol.Handle{Stream: func(ctx context.Context, _ int64, c net.Conn, _ protocol.Destination) error {
-				return buffers.Transfer(ctx, c, remote, &counter, &relay.Bandwidth{}, time.Second, time.Second, server.TCPFrameSize, &relay.Totals{})
+				return buffers.Transfer(ctx, c, remote, &counter, &relay.Bandwidth{}, time.Second, time.Second, server.TCPFrameSize, true, &relay.Totals{})
 			}}
 			server, err = (Adapter{}).New(in, cred, handle)
 			if err != nil {

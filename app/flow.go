@@ -239,26 +239,45 @@ func handleStream(ctx context.Context, id int64, local net.Conn, dst protocol.De
 
 func (f *flow) relay(local net.Conn, dst protocol.Destination) error {
 	defer f.end()
+	s := f.a.server
+	block := s.cfg.Route.BlockBitTorrent
 	if src, ok := local.(interface{ HasInitialPayload() bool }); ok {
 		f.earlyData = src.HasInitialPayload()
 	}
-	remote, err := f.dial(dst)
-	if err != nil {
-		return err
-	}
-	if f.connected != nil {
-		local, err = f.connected(local, remote)
-		if err != nil {
-			remote.Close()
-			return err
+	var total relay.Totals
+	var err error
+	pending := false
+	if block && f.earlyData && f.connected == nil {
+		if src, ok := local.(interface{ InitialPayload() []byte }); ok {
+			data := src.InitialPayload()
+			pending, err = bittorrent.CheckInitial(data)
+			if err != nil {
+				if logging.DebugEnabled() {
+					f.log.closed("tcp", 0, 0, logging.Reason(err))
+				}
+				return err
+			}
+			block = len(data) == 0
 		}
 	}
-	s := f.a.server
-	if s.cfg.Route.BlockBitTorrent {
-		local = bittorrent.GuardReads(local)
+	if pending {
+		dial := func() (net.Conn, error) { return f.dial(dst) }
+		err = s.buffers.TransferPending(f.ctx, local, dial, f.cancel, f.counter, f.a.owner.bandwidth, s.cfg.Timeouts.Idle, s.cfg.Timeouts.HalfClose, f.frameSize, &total)
+	} else {
+		var remote net.Conn
+		remote, err = f.dial(dst)
+		if err != nil {
+			return err
+		}
+		if f.connected != nil {
+			local, err = f.connected(local, remote)
+			if err != nil {
+				remote.Close()
+				return err
+			}
+		}
+		err = s.buffers.Transfer(f.ctx, local, remote, f.counter, f.a.owner.bandwidth, s.cfg.Timeouts.Idle, s.cfg.Timeouts.HalfClose, f.frameSize, block, &total)
 	}
-	var total relay.Totals
-	err = s.buffers.Transfer(f.ctx, local, remote, f.counter, f.a.owner.bandwidth, s.cfg.Timeouts.Idle, s.cfg.Timeouts.HalfClose, f.frameSize, &total)
 	if logging.DebugEnabled() {
 		f.log.closed("tcp", total.Upload, total.Download, logging.Reason(err))
 	}

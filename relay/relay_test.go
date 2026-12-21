@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"path/filepath"
@@ -121,6 +123,168 @@ func TestTransferActivity(t *testing.T) {
 			}
 		default:
 			t.Fatal("idle transfer did not stop")
+		}
+	})
+}
+
+func TestBitTorrentPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, want string
+		delay              time.Duration
+		blocked            bool
+	}{
+		{"fragmented", "Torrent protocol", "", 0, true},
+		{"slow", "Torrent protocol", "\x13Bit", time.Second, true},
+		{"mismatch", "coin", "\x13Bitcoin", 0, false},
+		{"timeout", "coin", "\x13Bitcoin", time.Second, false},
+		{"eof", "", "\x13Bit", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				buffers, err := NewBuffers(1, 1<<20, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				client, local := net.Pipe()
+				remote, server := net.Pipe()
+				defer local.Close()
+				defer server.Close()
+				defer client.Close()
+				var count accounting.Counter
+				var total Totals
+				done := make(chan error, 1)
+				go func() {
+					done <- buffers.Transfer(t.Context(), local, remote, &count, &Bandwidth{}, time.Minute, time.Second, 0, true, &total)
+				}()
+				var got bytes.Buffer
+				read := make(chan error, 1)
+				go func() {
+					if tc.blocked {
+						_, err := io.Copy(&got, server)
+						read <- err
+						return
+					}
+					_, err := io.CopyN(&got, server, int64(len(tc.want)))
+					server.Close()
+					read <- err
+				}()
+				if _, err := io.WriteString(client, "\x13Bit"); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if count.Upload.Load() != 0 {
+					t.Fatal("pending prefix counted before delivery")
+				}
+				time.Sleep(tc.delay)
+				synctest.Wait()
+				if tc.delay > 0 && count.Upload.Load() != 4 {
+					t.Fatal("prefix not flushed on timeout")
+				}
+				if tc.suffix != "" {
+					if _, err := io.WriteString(client, tc.suffix); err != nil {
+						t.Fatal(err)
+					}
+				}
+				client.Close()
+				err = <-done
+				if (err != nil) != tc.blocked {
+					t.Fatal(err)
+				}
+				if err := <-read; err != nil || got.String() != tc.want || total.Upload != uint64(got.Len()) || count.Upload.Load() != total.Upload {
+					t.Fatal(err, got.Bytes(), total, count.Upload.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestBitTorrentPendingDial(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+		want error
+	}{
+		{"canceled", 299 * time.Millisecond, context.Canceled},
+		{"failed", 300 * time.Millisecond, net.ErrClosed},
+		{"stalled", time.Second, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				buffers, err := NewBuffers(1, 1<<20, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				client, local := net.Pipe()
+				defer local.Close()
+				defer client.Close()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var calls int
+				dial := func() (net.Conn, error) {
+					calls++
+					if tc.name == "stalled" {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return nil, net.ErrClosed
+				}
+				var count accounting.Counter
+				var total Totals
+				done := make(chan error, 1)
+				go func() {
+					done <- buffers.TransferPending(ctx, local, dial, cancel, &count, &Bandwidth{}, time.Second, time.Second, 0, &total)
+				}()
+				if _, err := io.WriteString(client, "\x13Bit"); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(tc.wait)
+				synctest.Wait()
+				if tc.name == "canceled" {
+					cancel()
+				}
+				if err := <-done; !errors.Is(err, tc.want) {
+					t.Fatalf("got %v, want %v", err, tc.want)
+				}
+				time.Sleep(time.Second)
+				if calls > 1 || (calls == 0) != (tc.name == "canceled") || total.Upload != 0 || count.Upload.Load() != 0 {
+					t.Fatal(calls, total, count.Upload.Load())
+				}
+			})
+		})
+	}
+}
+
+type failedWriteConn struct{ net.Conn }
+
+func (c failedWriteConn) Write([]byte) (int, error) { return 1, io.ErrShortWrite }
+
+func TestBitTorrentPrefixWriteError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		buffers, err := NewBuffers(1, 1<<20, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, local := net.Pipe()
+		remote, server := net.Pipe()
+		defer client.Close()
+		defer local.Close()
+		defer server.Close()
+		var count accounting.Counter
+		var total Totals
+		done := make(chan error, 1)
+		go func() {
+			done <- buffers.Transfer(t.Context(), local, failedWriteConn{remote}, &count, &Bandwidth{}, time.Minute, time.Second, 0, true, &total)
+		}()
+		if _, err := io.WriteString(client, "\x13Bit"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if !errors.Is(err, io.ErrShortWrite) || count.Upload.Load() != 1 || total.Upload != 1 {
+				t.Fatal(err, total, count.Upload.Load())
+			}
+		case <-time.After(time.Second):
+			t.Fatal("prefix write failure did not stop the transfer")
 		}
 	})
 }
@@ -295,7 +459,7 @@ func TestChunkAccounting(t *testing.T) {
 		up := direction{&count, &bw.up, &active, new(uint64)}
 		source := &chunkSource{data: make([]byte, 16384)}
 		var buffers Buffers
-		err := buffers.forwardChunks(t.Context(), source, tc.dst, up)
+		err := buffers.forwardChunks(t.Context(), source, tc.dst, up, nil)
 		if err != tc.err || count.Load() != tc.want || *up.total != tc.want || source.released != 1 || buffers.chunkReaders.Load() != 0 {
 			t.Fatal(err, count.Load(), *up.total, source.released)
 		}
@@ -312,7 +476,7 @@ func TestChunkCanceledWhileLimited(t *testing.T) {
 	up := direction{&count, &bw.up, &active, new(uint64)}
 	source := &chunkSource{data: make([]byte, 128)}
 	dst := new(sizedConn)
-	err := new(Buffers).forwardChunks(ctx, source, dst, up)
+	err := new(Buffers).forwardChunks(ctx, source, dst, up, nil)
 	if err != context.Canceled || dst.writes != 0 || count.Load() != 0 || *up.total != 0 || source.released != 1 {
 		t.Fatal(err, dst.writes, count.Load(), *up.total, source.released)
 	}
@@ -346,7 +510,7 @@ func TestInitialDownloadSize(t *testing.T) {
 		var bw Bandwidth
 		dst := &sizedConn{}
 		down := direction{&count, &bw.down, &active, new(uint64)}
-		if err = b.pump(t.Context(), &sizedConn{left: Bulk}, dst, down, b.download(), tc.frame); err != nil {
+		if err = b.pump(t.Context(), &sizedConn{left: Bulk}, dst, down, b.download(), tc.frame, nil); err != nil {
 			t.Fatal(err)
 		}
 		if dst.writes != tc.writes || count.Load() != Bulk || b.spare.Load() != int64(tc.extra) {
@@ -356,6 +520,39 @@ func TestInitialDownloadSize(t *testing.T) {
 }
 
 type largeBufferConn struct{ sizedConn }
+
+type recordRelay struct {
+	largeBufferConn
+	chunkSource
+	prepared int
+}
+
+func (c *recordRelay) PrepareWrite(data []byte) ([]byte, func([]byte) (int, error)) {
+	c.prepared++
+	return data, c.Write
+}
+
+func TestBitTorrentRecordRelay(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		b, err := NewBuffers(1, 2*Small+Bulk, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		local := &recordRelay{chunkSource: chunkSource{data: []byte("upload")}}
+		remote := &sizedConn{left: Bulk}
+		remote.Conn, local.Conn = net.Pipe()
+		defer local.Close()
+		var c accounting.Counter
+		var total Totals
+		err = b.Transfer(t.Context(), local, remote, &c, &Bandwidth{}, time.Minute, time.Second, 0, enabled, &total)
+		if err != nil || local.released != 1 || local.prepared != 2 || local.largest != Large || b.spare.Load() != Bulk {
+			t.Fatal(enabled, err, local.released, local.prepared, local.largest, b.spare.Load())
+		}
+		if total.Upload != 6 || total.Download != Bulk || c.Upload.Load() != 6 || c.Download.Load() != Bulk {
+			t.Fatal(enabled, total)
+		}
+	}
+}
 
 type framedConn struct {
 	sizedConn
@@ -396,7 +593,7 @@ func TestFramedDownloadBudget(t *testing.T) {
 		var bw Bandwidth
 		down := direction{&count, &bw.down, &active, new(uint64)}
 		dst := new(framedConn)
-		if err = b.pump(t.Context(), &sizedConn{left: tc.payload}, dst, down, nil, 65535); err != nil {
+		if err = b.pump(t.Context(), &sizedConn{left: tc.payload}, dst, down, nil, 65535, nil); err != nil {
 			t.Fatal(err)
 		}
 		if dst.largest != tc.largest || len(dst.sizes) != tc.frames || dst.released != tc.frames || b.spare.Load() != int64(tc.extra) || int(count.Load()) != tc.payload {
@@ -418,7 +615,7 @@ func TestEarlyBufferPromotion(t *testing.T) {
 		var bw Bandwidth
 		dst := new(largeBufferConn)
 		down := direction{&count, &bw.down, &active, new(uint64)}
-		if err = b.pump(t.Context(), &sizedConn{left: Bulk}, dst, down, b.download(), 0); err != nil {
+		if err = b.pump(t.Context(), &sizedConn{left: Bulk}, dst, down, b.download(), 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		if dst.largest != tc.largest || count.Load() != Bulk || b.spare.Load() != int64(tc.extra) {
@@ -439,7 +636,7 @@ func TestWrappedWriteSizeAndRateBurst(t *testing.T) {
 		var count atomic.Uint64
 		dst := &sizedConn{}
 		down := direction{&count, &bw.down, &active, new(uint64)}
-		if err = b.pump(t.Context(), &sizedConn{left: size}, dst, down, b.download(), tc.frame); err != nil {
+		if err = b.pump(t.Context(), &sizedConn{left: size}, dst, down, b.download(), tc.frame, nil); err != nil {
 			t.Fatal(err)
 		}
 		if dst.largest != tc.want || count.Load() != size || b.spare.Load() != Bulk {

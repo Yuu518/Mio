@@ -33,6 +33,32 @@ func (c *chunkConn) ReadChunk() (protocol.Buffer, error) {
 	return f, nil
 }
 
+type recordConn struct{ *chunkConn }
+
+func (c *recordConn) PreferLargeBuffer() bool { return true }
+
+func (c *recordConn) PrepareWrite(b []byte) ([]byte, func([]byte) (int, error)) {
+	return b[1:], c.Write
+}
+
+func TestGuardedRecordWriter(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	c := &recordConn{&chunkConn{Conn: left, frames: []*frame{{data: []byte("\x13BitTorrent protocol")}}}}
+	guard := bittorrent.GuardReads(c)
+	data, _ := guard.(protocol.StreamWriter).PrepareWrite(make([]byte, 1024))
+	if len(data) != 1023 || !guard.(interface{ PreferLargeBuffer() bool }).PreferLargeBuffer() {
+		t.Fatal("missing record writer capabilities")
+	}
+	if _, ok := guard.(protocol.BufferedStreamWriter); ok {
+		t.Fatal("unexpected buffer allocator")
+	}
+	if b, err := guard.(protocol.StreamReader).ReadChunk(); b != nil || err == nil {
+		t.Fatal("accepted BitTorrent handshake")
+	}
+}
+
 func TestGuardedChunks(t *testing.T) {
 	for _, suffix := range []string{"Torrent protocol", "coin", ""} {
 		left, right := net.Pipe()

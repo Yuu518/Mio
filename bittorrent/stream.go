@@ -14,13 +14,13 @@ import (
 
 const (
 	handshake     = "\x13BitTorrent protocol"
+	HandshakeSize = len(handshake)
 	prefixTimeout = 300 * time.Millisecond
 )
 
 var errBitTorrent = logging.NewError("bittorrent", "BitTorrent handshake rejected")
 
 type stream struct {
-	net.Conn
 	mu      sync.Mutex
 	allowed atomic.Bool
 	matched int
@@ -35,14 +35,20 @@ func (s *stream) matches(data []byte) bool {
 	return true
 }
 
-type guardedReader struct{ stream }
+type guardedReader struct {
+	net.Conn
+	stream
+}
 
 func GuardReads(c net.Conn) net.Conn {
-	r := &guardedReader{stream{Conn: c}}
+	r := &guardedReader{Conn: c}
 	if src, ok := c.(protocol.StreamReader); ok {
 		chunks := &guardedChunks{guardedReader: r, src: src}
 		if w, ok := c.(protocol.BufferedStreamWriter); ok {
 			return &guardedFrames{chunks, w}
+		}
+		if w, ok := c.(protocol.StreamWriter); ok {
+			return &guardedStream{chunks, w}
 		}
 		return chunks
 	}
@@ -57,6 +63,16 @@ type guardedChunks struct {
 type guardedFrames struct {
 	*guardedChunks
 	protocol.BufferedStreamWriter
+}
+
+type guardedStream struct {
+	*guardedChunks
+	protocol.StreamWriter
+}
+
+func (c *guardedChunks) PreferLargeBuffer() bool {
+	p, ok := c.src.(interface{ PreferLargeBuffer() bool })
+	return ok && p.PreferLargeBuffer()
 }
 
 type prefixBuffer []byte
@@ -165,71 +181,131 @@ func (c *guardedReader) CloseWrite() error {
 	return nil
 }
 
-type guardedWriter struct {
+type Prefix struct {
 	stream
+	write func([]byte) error
+	abort func(error)
 	timer *time.Timer
+	err   error
 }
 
-func GuardWrites(c net.Conn) net.Conn {
-	return &guardedWriter{stream: stream{Conn: c}}
+func IsPrefix(data []byte) bool {
+	n := min(len(data), len(handshake))
+	return n > 0 && string(data[:n]) == handshake[:n]
 }
 
-func (c *guardedWriter) Write(data []byte) (int, error) {
+func CheckInitial(data []byte) (bool, error) {
+	if !IsPrefix(data) {
+		return false, nil
+	}
+	if len(data) >= len(handshake) {
+		return false, errBitTorrent
+	}
+	return true, nil
+}
+
+func NewPrefix(write func([]byte) error, abort func(error)) *Prefix {
+	return &Prefix{write: write, abort: abort}
+}
+
+func (c *Prefix) Allowed() bool { return c.allowed.Load() }
+
+func (c *Prefix) Forward(data []byte) (bool, error) {
 	if c.allowed.Load() {
-		return c.Conn.Write(data)
+		return true, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.err != nil {
+		return false, c.err
+	}
 	if c.allowed.Load() {
-		return c.Conn.Write(data)
+		return true, nil
 	}
 	first := c.matched == 0
 	if !c.matches(data) {
 		if err := c.flush(); err != nil {
-			return 0, err
+			return false, err
 		}
 		c.allowed.Store(true)
-		return c.Conn.Write(data)
+		return true, nil
 	}
 	if c.matched == len(handshake) {
 		if c.timer != nil {
 			c.timer.Stop()
 			c.timer = nil
 		}
-		return 0, errBitTorrent
+		c.err = errBitTorrent
+		return false, c.err
 	}
 	if first && c.matched > 0 {
 		c.timer = time.AfterFunc(prefixTimeout, func() {
 			c.mu.Lock()
-			defer c.mu.Unlock()
-			if err := c.flush(); err != nil {
-				c.Conn.Close()
+			if c.timer == nil {
+				c.mu.Unlock()
+				return
+			}
+			err := c.flush()
+			c.mu.Unlock()
+			if err != nil {
+				c.abort(err)
 			}
 		})
 	}
-	if c.timer == nil {
-		return c.Conn.Write(data)
-	}
-	return len(data), nil
+	return c.timer == nil, nil
 }
 
-func (c *guardedWriter) flush() error {
+func (c *Prefix) Flush() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.flush()
+}
+
+func (c *Prefix) flush() error {
 	if c.timer == nil {
-		return nil
+		return c.err
 	}
 	c.timer.Stop()
 	c.timer = nil
-	_, err := io.WriteString(c.Conn, handshake[:c.matched])
-	return err
+	c.err = c.write([]byte(handshake[:c.matched]))
+	return c.err
+}
+
+type guardedWriter struct {
+	net.Conn
+	prefix *Prefix
+}
+
+func GuardWrites(c net.Conn) net.Conn {
+	p := NewPrefix(func(data []byte) error {
+		n, err := c.Write(data)
+		if err == nil && n != len(data) {
+			return io.ErrShortWrite
+		}
+		return err
+	}, func(error) { c.Close() })
+	return &guardedWriter{c, p}
+}
+
+func (c *guardedWriter) Write(data []byte) (int, error) {
+	forward, err := c.prefix.Forward(data)
+	if err != nil {
+		return 0, err
+	}
+	if !forward {
+		return len(data), nil
+	}
+	return c.Conn.Write(data)
 }
 
 func (c *guardedWriter) Close() error {
-	if !c.allowed.Load() && c.mu.TryLock() {
-		if c.timer != nil {
+	p := c.prefix
+	if !p.Allowed() && p.mu.TryLock() {
+		if p.timer != nil {
 			c.Conn.SetWriteDeadline(time.Now().Add(prefixTimeout))
-			c.flush()
+			p.flush()
 		}
-		c.mu.Unlock()
+		p.mu.Unlock()
 	}
 	return c.Conn.Close()
 }

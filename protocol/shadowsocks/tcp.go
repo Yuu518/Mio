@@ -117,6 +117,7 @@ type aeadStream struct {
 }
 
 func (c *aeadStream) HasInitialPayload() bool { return c.reader.Cached() > 0 }
+func (c *aeadStream) InitialPayload() []byte  { return c.reader.CachedSlice() }
 func (c *aeadStream) Read(b []byte) (int, error) {
 	n, err := c.reader.Read(b)
 	c.bulk = n > smallFrameSize

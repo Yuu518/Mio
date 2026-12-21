@@ -23,6 +23,13 @@ import (
 
 type Adapter struct{}
 
+type bufferedStream struct{ singbridge.BufferedConn }
+
+func (c *bufferedStream) InitialPayload() []byte {
+	data, _ := c.Reader.Peek(c.Reader.Buffered())
+	return data
+}
+
 var readers = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 512) }}
 
 func (Adapter) Read(in config.Inbound) (protocol.Credentials, error) {
@@ -65,7 +72,7 @@ func (Adapter) New(in config.Inbound, c protocol.Credentials, h protocol.Handle)
 			switch command {
 			case 1:
 				if reader.Buffered() > 0 {
-					conn = &singbridge.BufferedConn{Conn: conn, Reader: reader}
+					conn = &bufferedStream{singbridge.BufferedConn{Conn: conn, Reader: reader}}
 				} else {
 					reader.Reset(nil)
 					readers.Put(reader)

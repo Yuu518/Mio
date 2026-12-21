@@ -317,6 +317,13 @@ func (c *stream2022) YieldAfterChunk(active bool) bool {
 
 func (c *stream2022) HasInitialPayload() bool { return c.pending != nil }
 
+func (c *stream2022) InitialPayload() []byte {
+	if c.pending == nil {
+		return nil
+	}
+	return c.pending.Bytes()
+}
+
 func (c *stream2022) overhead() int {
 	if c.writer != nil {
 		return frameOverhead

@@ -11,6 +11,7 @@ import (
 
 	"mio/accounting"
 	"mio/adapter/ratelimit"
+	"mio/bittorrent"
 	"mio/protocol"
 )
 
@@ -37,6 +38,13 @@ type direction struct {
 	total  *uint64
 }
 
+type uploadFilter struct {
+	prefix  *bittorrent.Prefix
+	dst     net.Conn
+	cancel  context.CancelCauseFunc
+	allowed bool
+}
+
 func (d direction) received(ctx context.Context, n int) error {
 	d.active.Store(time.Now().UnixNano())
 	if limit := d.rates.Load(); limit != nil {
@@ -48,6 +56,31 @@ func (d direction) received(ctx context.Context, n int) error {
 func (d direction) sent(n int) {
 	d.count.Add(uint64(n))
 	*d.total += uint64(n)
+}
+
+func (f *uploadFilter) inspect(ctx context.Context, d direction, data []byte) (bool, error) {
+	if f.prefix == nil {
+		if !bittorrent.IsPrefix(data) {
+			f.allowed = true
+			return true, nil
+		}
+		dst := f.dst
+		f.prefix = bittorrent.NewPrefix(func(p []byte) error {
+			return d.write(ctx, dst.Write, p)
+		}, f.cancel)
+	}
+	forward, err := f.prefix.Forward(data)
+	f.allowed = f.prefix.Allowed()
+	return forward, err
+}
+
+func (d direction) forward(ctx context.Context, write func([]byte) (int, error), data []byte, filter *uploadFilter) error {
+	if filter != nil && !filter.allowed {
+		if forward, err := filter.inspect(ctx, d, data); err != nil || !forward {
+			return err
+		}
+	}
+	return d.write(ctx, write, data)
 }
 
 func (d direction) write(ctx context.Context, write func([]byte) (int, error), data []byte) error {
@@ -78,7 +111,7 @@ func (s *chunkSchedule) active(now int64, small bool) bool {
 	return active
 }
 
-func (buffers *Buffers) forwardChunks(ctx context.Context, src protocol.StreamReader, dst net.Conn, d direction) error {
+func (buffers *Buffers) forwardChunks(ctx context.Context, src protocol.StreamReader, dst net.Conn, d direction, filter *uploadFilter) error {
 	buffers.chunkReaders.Add(1)
 	defer buffers.chunkReaders.Add(-1)
 	policy, ok := src.(interface{ YieldAfterChunk(bool) bool })
@@ -94,7 +127,7 @@ func (buffers *Buffers) forwardChunks(ctx context.Context, src protocol.StreamRe
 			var writeErr error
 			data := b.Bytes()
 			if len(data) > 0 {
-				writeErr = d.write(ctx, write, data)
+				writeErr = d.forward(ctx, write, data, filter)
 			}
 			b.Release()
 			if writeErr != nil {
@@ -143,7 +176,7 @@ func (buffers *Buffers) writeBuffer(w protocol.BufferedStreamWriter, current, si
 	return b
 }
 
-func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction, buf []byte, frameSize int) error {
+func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction, buf []byte, frameSize int, filter *uploadFilter) error {
 	if buf == nil {
 		if w, ok := to.(protocol.BufferedStreamWriter); ok {
 			if frame := buffers.writeBuffer(w, Small, medium, buffers.promotionReserve); frame != nil {
@@ -163,10 +196,10 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction
 	for {
 		n, err := from.Read(data)
 		if n > 0 {
-			if e := d.write(ctx, write, data[:n]); e != nil {
+			if e := d.forward(ctx, write, data[:n], filter); e != nil {
 				return e
 			}
-			if direct && err == nil && n >= Small {
+			if direct && err == nil && n >= Small && (filter == nil || filter.allowed) {
 				direct = false
 				if d.rates.Load() == nil && buffers.claim(Bulk, buffers.promotionReserve) {
 					handled, e := spliceTCP(ctx, src, dst, d)
@@ -250,12 +283,16 @@ func (buffers *Buffers) pumpFrames(ctx context.Context, from net.Conn, to protoc
 }
 
 func (buffers *Buffers) TCP(ctx context.Context, local, remote net.Conn, c *accounting.Counter, b *Bandwidth, idle, half time.Duration) error {
-	return buffers.Transfer(ctx, local, remote, c, b, idle, half, 0, &Totals{})
+	return buffers.Transfer(ctx, local, remote, c, b, idle, half, 0, false, &Totals{})
 }
 
-func (buffers *Buffers) Transfer(ctx context.Context, local, remote net.Conn, c *accounting.Counter, b *Bandwidth, idle, half time.Duration, frameSize int, total *Totals) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+func (buffers *Buffers) Transfer(ctx context.Context, local, remote net.Conn, c *accounting.Counter, b *Bandwidth, idle, half time.Duration, frameSize int, blockBitTorrent bool, total *Totals) error {
+	return buffers.transfer(ctx, local, remote, c, b, idle, half, frameSize, blockBitTorrent, total, nil)
+}
+
+func (buffers *Buffers) transfer(ctx context.Context, local, remote net.Conn, c *accounting.Counter, b *Bandwidth, idle, half time.Duration, frameSize int, blockBitTorrent bool, total *Totals, pending *pendingDial) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	var upload, download atomic.Int64
 	upload.Store(time.Now().UnixNano())
 	type result struct {
@@ -263,25 +300,60 @@ func (buffers *Buffers) Transfer(ctx context.Context, local, remote net.Conn, c 
 		err error
 	}
 	results := make(chan result, 2)
+	initial := remote
 	go func() {
+		remote := initial
 		up := direction{&c.Upload, &b.up, &upload, &total.Upload}
-		if reader, ok := local.(protocol.StreamReader); ok {
-			results <- result{remote, buffers.forwardChunks(ctx, reader, remote, up)}
-		} else {
-			results <- result{remote, buffers.pump(ctx, local, remote, up, take(buffers.small, Small), 0)}
+		var filter *uploadFilter
+		var err error
+		if pending != nil {
+			remote, err = pending.inspect(ctx, local, up, cancel)
+			if err != nil {
+				if remote != nil && errors.Is(err, io.EOF) {
+					err = nil
+				}
+				results <- result{remote, err}
+				return
+			}
+		} else if blockBitTorrent {
+			filter = &uploadFilter{dst: remote, cancel: cancel}
 		}
+		if reader, ok := local.(protocol.StreamReader); ok {
+			err = buffers.forwardChunks(ctx, reader, remote, up, filter)
+		} else {
+			err = buffers.pump(ctx, local, remote, up, take(buffers.small, Small), 0, filter)
+		}
+		if filter != nil && filter.prefix != nil {
+			if flushErr := filter.prefix.Flush(); err == nil {
+				err = flushErr
+			}
+		}
+		results <- result{remote, err}
 	}()
-	go func() {
-		down := direction{&c.Download, &b.down, &download, &total.Download}
-		results <- result{local, buffers.pump(ctx, remote, local, down, nil, frameSize)}
-	}()
+	startDownload := func(remote net.Conn) {
+		go func() {
+			down := direction{&c.Download, &b.down, &download, &total.Download}
+			results <- result{local, buffers.pump(ctx, remote, local, down, nil, frameSize, nil)}
+		}()
+	}
+	var ready <-chan net.Conn
+	left := 1
+	if pending != nil {
+		ready = pending.ready
+	} else {
+		left++
+		startDownload(remote)
+	}
 	timer := time.NewTimer(idle)
 	defer timer.Stop()
-	left := 2
 	var reason error
 loop:
 	for left > 0 {
 		select {
+		case remote = <-ready:
+			ready = nil
+			left++
+			startDownload(remote)
 		case r := <-results:
 			left--
 			if r.err != nil {
@@ -293,7 +365,7 @@ loop:
 			}
 			timer.Reset(half)
 		case <-timer.C:
-			if left == 2 {
+			if left == 2 || ready != nil {
 				last := max(upload.Load(), download.Load())
 				if remaining := idle - time.Since(time.Unix(0, last)); remaining > 0 {
 					timer.Reset(remaining)
@@ -303,12 +375,16 @@ loop:
 			reason = context.DeadlineExceeded
 			break loop
 		case <-ctx.Done():
-			reason = ctx.Err()
+			reason = context.Cause(ctx)
 			break loop
 		}
 	}
-	cancel()
-	remote.Close()
+	cancel(nil)
+	if ready != nil {
+		pending.cancel()
+	} else {
+		remote.Close()
+	}
 	if left > 0 {
 		if local.SetDeadline(time.Now()) != nil {
 			local.Close()
