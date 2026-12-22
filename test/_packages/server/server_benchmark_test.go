@@ -2,6 +2,7 @@ package server
 
 import (
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"mio/common/relay"
 	"mio/include"
 	"mio/option"
+	"mio/protocol/shadowsocks"
 	"mio/service/accounting"
 	"mio/test/testutil"
 )
@@ -120,6 +122,52 @@ func benchmarkUDPReply(b *testing.B, blockBitTorrent bool) {
 	<-done
 	if a.counter.Upload.Load() != uint64(b.N)*1200 || a.counter.Download.Load() != uint64(b.N)*1200 {
 		b.Fatal("traffic mismatch")
+	}
+}
+
+func BenchmarkShadowsocksFirstReply(b *testing.B) {
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	defer slog.SetDefault(previous)
+	for _, method := range []string{"aes-128-gcm", "2022-blake3-aes-128-gcm"} {
+		b.Run(method, func(b *testing.B) {
+			const password = "AQEBAQEBAQEBAQEBAQEBAQ=="
+			cfg, err := option.Decode([]byte("log: {level: off}\ninbounds:\n  - name: test\n    type: shadowsocks\n    listen: 127.0.0.1\n    port: 0\n    network: [tcp]\n    cipher: "+method+"\n    password: "+password+"\n"), testutil.Dir(b))
+			check(b, err)
+			s, err := Start(cfg, include.Lookup)
+			check(b, err)
+			defer s.Close()
+			client, err := (shadowsocks.Adapter{}).Client(option.Proxy{Method: method, Password: password})
+			check(b, err)
+			dst := echo(b)
+			proxy := s.listeners[loopback].Addr().String()
+			var request, reply [32]byte
+			request[0] = 1
+			for _, mode := range []string{"early", "separate"} {
+				b.Run(mode, func(b *testing.B) {
+					open := client.TCP
+					if mode == "early" {
+						open = client.EarlyTCP
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						raw, err := net.DialTimeout("tcp", proxy, time.Second)
+						check(b, err)
+						check(b, raw.SetDeadline(time.Now().Add(5*time.Second)))
+						c, err := open(raw, dst)
+						check(b, err)
+						_, err = c.Write(request[:])
+						check(b, err)
+						_, err = io.ReadFull(c, reply[:])
+						check(b, err)
+						c.Close()
+						if reply != request {
+							b.Fatal("incorrect first reply")
+						}
+					}
+				})
+			}
+		})
 	}
 }
 

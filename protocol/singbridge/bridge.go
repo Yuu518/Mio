@@ -98,13 +98,25 @@ func Connected(local, remote net.Conn) (net.Conn, error) {
 	return local, nil
 }
 
+func isUOT(dst M.Socksaddr) bool {
+	return dst.Fqdn == uot.MagicAddress || dst.Fqdn == uot.LegacyMagicAddress
+}
+
+func (h Handler) AuthenticatedStream(ctx context.Context, id int64, c net.Conn, dst M.Socksaddr) error {
+	if id <= 0 || isUOT(dst) || h.Native != nil {
+		return h.tcp(auth.ContextWithUser(ctx, id), c, M.SocksaddrFromNet(c.RemoteAddr()), dst)
+	}
+	defer c.Close()
+	return h.Stream(ctx, id, c, Target(dst))
+}
+
 func (h Handler) tcp(ctx context.Context, c net.Conn, src, dst M.Socksaddr) error {
 	defer c.Close()
 	id, ok := h.user(ctx)
 	if !ok || id <= 0 {
 		return errors.New("missing authenticated identity")
 	}
-	if dst.Fqdn == uot.MagicAddress || dst.Fqdn == uot.LegacyMagicAddress {
+	if isUOT(dst) {
 		req := new(uot.Request)
 		if dst.Fqdn == uot.MagicAddress {
 			var err error

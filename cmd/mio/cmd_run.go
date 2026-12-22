@@ -12,8 +12,13 @@ import (
 	"mio/option"
 )
 
+var prepareDescriptors func(int)
+
 func run(ctx context.Context, c option.Options, monitor supervisor) (err error) {
 	started := time.Now()
+	if prepareDescriptors != nil {
+		prepareDescriptors(c.Limits.Connections)
+	}
 	s, err := mio.StartContext(ctx, c, include.Lookup)
 	if err != nil {
 		return err

@@ -28,6 +28,7 @@ type session struct {
 	source     netip.Addr
 	sourcePort uint16
 	revoked    bool
+	singleTCP  bool
 	deadline   sync.Mutex
 	open       int
 	id         int64
@@ -36,8 +37,13 @@ type session struct {
 
 type sessionKey struct{}
 
+func (a *session) singleStream(network string) bool {
+	return a != nil && a.singleTCP && network == "tcp"
+}
+
 func (a *session) process(ctx context.Context, n *node) {
 	s := a.server
+	a.singleTCP = n.protocol == "shadowsocks" && !n.multiplex && (n.transport == "" || n.transport == "tcp")
 	a.inbound(a.logID, n)
 	defer func() {
 		a.cancel()

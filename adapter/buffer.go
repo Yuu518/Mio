@@ -7,6 +7,12 @@ type Buffer interface {
 	Release()
 }
 type DatagramBuffer = Buffer
+type FramedConn interface {
+	net.Conn
+	StreamReader
+	InitialPayload() []byte
+	DiscardInitialPayload(int)
+}
 type StreamReader interface {
 	ReadChunk() (Buffer, error)
 }

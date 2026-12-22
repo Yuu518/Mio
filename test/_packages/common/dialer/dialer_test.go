@@ -450,6 +450,28 @@ func TestImmediateFallback(t *testing.T) {
 	}
 }
 
+func TestConnectAddrPort(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	dst := listener.Addr().(*net.TCPAddr).AddrPort()
+	c, err := connect(t.Context(), dst, dst.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap() != dst.Addr() {
+		t.Fatal(c.LocalAddr())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if c, err := connect(ctx, dst, netip.Addr{}); c != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal(c, err)
+	}
+}
+
 func TestDirectDialDiscardsFailedOrCancelledResult(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(t.Context())

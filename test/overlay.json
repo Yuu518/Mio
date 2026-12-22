@@ -1,6 +1,7 @@
 {
   "Replace": {
     "cmd/mio/certificate_test.go": "test/_packages/cmd/mio/certificate_test.go",
+    "cmd/mio/descriptors_linux_test.go": "test/_packages/cmd/mio/descriptors_linux_test.go",
     "cmd/mio/log_test.go": "test/_packages/cmd/mio/log_test.go",
     "cmd/mio/main_test.go": "test/_packages/cmd/mio/main_test.go",
     "common/dialer/dialer_test.go": "test/_packages/common/dialer/dialer_test.go",
@@ -9,6 +10,7 @@
     "common/relay/relay_parallel_test.go": "test/_packages/common/relay/relay_parallel_test.go",
     "common/relay/relay_test.go": "test/_packages/common/relay/relay_test.go",
     "common/relay/splice_linux_test.go": "test/_packages/common/relay/splice_linux_test.go",
+    "common/tcpio/conn_test.go": "test/_packages/common/tcpio/conn_test.go",
     "common/userindex/index_test.go": "test/_packages/common/userindex/index_test.go",
     "dns/transport/upstream_test.go": "test/_packages/dns/transport/upstream_test.go",
     "dns/cache_test.go": "test/_packages/dns/cache_test.go",

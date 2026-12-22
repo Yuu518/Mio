@@ -8,6 +8,7 @@ import (
 	"net"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -447,6 +448,180 @@ type shortWriter struct{ net.Conn }
 
 func (shortWriter) Write(data []byte) (int, error) { return len(data) - 1, nil }
 
+type initialConn struct {
+	*net.TCPConn
+	pending []byte
+}
+
+func (c *initialConn) InitialPayload() []byte      { return c.pending }
+func (c *initialConn) DiscardInitialPayload(n int) { c.pending = c.pending[n:] }
+func (c *initialConn) ReadChunk() (adapter.Buffer, error) {
+	if len(c.pending) > 0 {
+		b := &chunkSource{data: c.pending}
+		c.pending = nil
+		return b, nil
+	}
+	var data [128]byte
+	n, err := c.Read(data[:])
+	if n == 0 {
+		return nil, err
+	}
+	return &chunkSource{data: data[:n]}, err
+}
+
+type bufferedInitialConn struct{ *initialConn }
+
+func (c bufferedInitialConn) WriteBuffer(size int) adapter.Buffer {
+	return &chunkSource{data: make([]byte, size)}
+}
+
+func (c bufferedInitialConn) PrepareWrite(p []byte) ([]byte, func([]byte) (int, error)) {
+	return p, c.Write
+}
+
+func TestIdleReader(t *testing.T) {
+	if waitReadTCP == nil {
+		t.Skip("TCP read readiness unavailable")
+	}
+	b, _ := NewBuffers(128, 4<<20, 1<<20)
+	from, to := new(net.TCPConn), new(initialConn)
+	var schedule chunkSchedule
+	var active atomic.Int64
+	for _, tc := range []struct {
+		readers, size, ms int
+		wait              bool
+	}{{63, 32, 1, false}, {64, 2049, 2, false}, {64, 32, 3, true}, {64, 32, 4, false}, {64, 32, 5, false}, {64, 32, 15, false}, {64, 32, 25, true}} {
+		b.chunkReaders.Store(int64(tc.readers))
+		active.Store(int64(tc.ms) * int64(time.Millisecond))
+		if (b.idleReader(from, to, tc.size, &schedule, &active) != nil) != tc.wait {
+			t.Fatal(tc)
+		}
+	}
+}
+
+func TestIdleReaderReset(t *testing.T) {
+	if waitReadTCP == nil {
+		t.Skip("TCP read readiness unavailable")
+	}
+	for _, buffered := range []bool{false, true} {
+		buffers, _ := NewBuffers(128, 4<<20, 1<<20)
+		buffers.chunkReaders.Store(64)
+		spare := buffers.spare.Load()
+		remote, target := pair(t)
+		local, client := pair(t)
+		remote.SetReadDeadline(time.Now().Add(3 * time.Second))
+		client.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if err := target.(*net.TCPConn).SetLinger(0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := target.Write([]byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		if err := target.Close(); err != nil {
+			t.Fatal(err)
+		}
+		dst := &initialConn{TCPConn: local.(*net.TCPConn)}
+		var to net.Conn = dst
+		if buffered {
+			to = bufferedInitialConn{dst}
+		}
+		var count atomic.Uint64
+		var active atomic.Int64
+		var bw Bandwidth
+		down := direction{&count, &bw.down, &active, new(uint64)}
+		err := buffers.pump(t.Context(), remote, to, down, nil, 16383, nil)
+		if !errors.Is(err, syscall.ECONNRESET) || count.Load() != 2 || buffers.spare.Load() != spare {
+			t.Fatal(buffered, err, count.Load(), buffers.spare.Load(), spare)
+		}
+		var got [2]byte
+		if _, err := io.ReadFull(client, got[:]); err != nil || string(got[:]) != "ok" {
+			t.Fatal(err, got)
+		}
+	}
+}
+
+func TestFramedTransfer(t *testing.T) {
+	for _, mode := range []string{"normal", "buffered", "partial", "limited", "idle", "cancel", "half"} {
+		t.Run(mode, func(t *testing.T) {
+			buffers, _ := NewBuffers(128, 4<<20, 1<<20)
+			buffers.chunkReaders.Store(64)
+			spare := buffers.spare.Load()
+			client, local := pair(t)
+			remote, target := pair(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client.SetDeadline(time.Now().Add(3 * time.Second))
+			target.SetDeadline(time.Now().Add(3 * time.Second))
+			var src adapter.FramedConn = &initialConn{local.(*net.TCPConn), []byte("hello")}
+			frameSize := 16383
+			var c accounting.Counter
+			var bw Bandwidth
+			var total Totals
+			idle, half := time.Second, time.Second
+			switch mode {
+			case "buffered":
+				src = bufferedInitialConn{src.(*initialConn)}
+				frameSize = 65535
+			case "partial", "limited":
+				original := tryWriteTCP
+				defer func() { tryWriteTCP = original }()
+				if mode == "limited" {
+					bw.Update(1<<20, 0)
+				}
+				tryWriteTCP = func(dst *net.TCPConn, data []byte) int {
+					if mode == "limited" {
+						t.Error("bypassed limiter")
+					}
+					n, _ := dst.Write(data[:2])
+					return n
+				}
+			case "idle":
+				idle = 50 * time.Millisecond
+			case "half":
+				half = 50 * time.Millisecond
+			}
+			done := make(chan error, 1)
+			go func() { done <- buffers.Transfer(ctx, src, remote, &c, &bw, idle, half, frameSize, false, &total) }()
+			var want error
+			switch mode {
+			case "cancel":
+				cancel()
+				want = context.Canceled
+			case "idle", "half":
+				if mode == "half" {
+					client.(*net.TCPConn).CloseWrite()
+				}
+				want = context.DeadlineExceeded
+			default:
+				client.Write([]byte("!"))
+				client.(*net.TCPConn).CloseWrite()
+				if data, err := io.ReadAll(target); err != nil || string(data) != "hello!" {
+					t.Fatal(string(data), err)
+				}
+				for _, msg := range []string{"ok", "again"} {
+					target.Write([]byte(msg))
+					data := make([]byte, len(msg))
+					if _, err := io.ReadFull(client, data); err != nil || string(data) != msg {
+						t.Fatal(string(data), err)
+					}
+				}
+				target.(*net.TCPConn).CloseWrite()
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, want) || buffers.spare.Load() != spare {
+					t.Fatal(err, want, buffers.spare.Load(), spare)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("transfer stalled")
+			}
+			if want == nil && (total.Upload != 6 || total.Download != 7 || c.Upload.Load() != 6 || c.Download.Load() != 7) {
+				t.Fatal(total, c.Upload.Load(), c.Download.Load())
+			}
+		})
+	}
+}
+
 func TestChunkAccounting(t *testing.T) {
 	for _, tc := range []struct {
 		dst  net.Conn
@@ -720,6 +895,14 @@ type vectorChunk struct {
 func (c *vectorChunk) Bytes() []byte { return c.data }
 func (c *vectorChunk) Release()      { c.released.Add(1) }
 
+func (c *vectorChunk) AppendTail(p []byte) bool {
+	if cap(c.data)-len(c.data) < len(p) {
+		return false
+	}
+	c.data = append(c.data, p...)
+	return true
+}
+
 type batchChunkReader struct {
 	batches  [][][]byte
 	index    int
@@ -751,6 +934,29 @@ func (r *batchChunkReader) TryReadChunk() (adapter.Buffer, error) {
 	d := r.queue[0]
 	r.queue = r.queue[1:]
 	return &vectorChunk{d, &r.released}, nil
+}
+
+func TestForwardChunksTail(t *testing.T) {
+	for _, size := range []int{3, 6} {
+		dst, peer := pair(t)
+		head := make([]byte, 3, size)
+		copy(head, "abc")
+		src := &batchChunkReader{batches: [][][]byte{{head, []byte("def")}}}
+		var count atomic.Uint64
+		var active atomic.Int64
+		var bw Bandwidth
+		up := direction{&count, &bw.up, &active, new(uint64)}
+		if err := new(Buffers).forwardChunks(t.Context(), src, dst, up, nil); err != nil {
+			t.Fatal(err)
+		}
+		var got [6]byte
+		if _, err := io.ReadFull(peer, got[:]); err != nil || string(got[:]) != "abcdef" || !bytes.Equal(head[:size], got[:size]) {
+			t.Fatal(err, got, head[:size])
+		}
+		if count.Load() != 6 || *up.total != 6 || src.released.Load() != 2 {
+			t.Fatal(count.Load(), *up.total, src.released.Load())
+		}
+	}
 }
 
 func TestForwardChunksVectorized(t *testing.T) {

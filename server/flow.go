@@ -33,7 +33,14 @@ type flow struct {
 
 func (s *Server) begin(parent context.Context, addr string, source netip.Addr, id int64, token string, expected *adapter.Server, network string) (*flow, error) {
 	a, _ := parent.Value(sessionKey{}).(*session)
-	ctx, cancel := context.WithCancel(parent)
+	var cancel context.CancelFunc
+	ctx := parent
+	single := a.singleStream(network)
+	if single {
+		cancel = a.cancel
+	} else {
+		ctx, cancel = context.WithCancel(parent)
+	}
 	if a == nil {
 		a = &session{server: s, addr: addr, source: source, sourcePort: adapter.SourcePort(parent), cancel: cancel}
 	}
@@ -49,10 +56,14 @@ func (s *Server) begin(parent context.Context, addr string, source netip.Addr, i
 		cancel()
 		return nil, err
 	}
-	if a.raw != nil {
-		a.adjustStreams(1)
+	if single {
+		a.raw.SetDeadline(time.Time{})
+	} else {
+		if a.raw != nil {
+			a.adjustStreams(1)
+		}
+		http2.Authenticated(parent)
 	}
-	http2.Authenticated(parent)
 	log := a.connection(n)
 	if logging.DebugEnabled() {
 		fields := []slog.Attr{logUser(a.owner.ref)}
@@ -102,7 +113,7 @@ func (s *Server) admit(ctx context.Context, a *session, id int64, token string, 
 		u.count.Add(1)
 		n.accepted.Add(1)
 	}
-	if a.raw != nil {
+	if a.raw != nil && !a.singleStream(network) {
 		a.jobs.Add(1)
 	}
 	s.streams++
@@ -149,7 +160,7 @@ func (f *flow) end() {
 	s.mu.Unlock()
 	if a.raw == nil {
 		s.workers.Done()
-	} else {
+	} else if !a.singleStream(f.query.Network) {
 		a.adjustStreams(-1)
 		a.jobs.Done()
 	}
@@ -169,7 +180,9 @@ func (f *flow) dial(dst adapter.Destination) (net.Conn, error) {
 }
 
 func (f *flow) connect(query rule.Query, log connectionLog) (net.Conn, dialer.Outcome, error) {
+	ctx := f.ctx
 	if logging.DebugEnabled() {
+		ctx = log.id.Context(ctx)
 		fields := []slog.Attr{slog.String("network", query.Network), slog.String("destination", destination(query))}
 		if log.session != 0 {
 			fields = append(fields, slog.String("session", log.session.String()))
@@ -189,7 +202,7 @@ func (f *flow) connect(query rule.Query, log connectionLog) (net.Conn, dialer.Ou
 	if n == nil {
 		return nil, dialer.Outcome{Stage: "route"}, context.Canceled
 	}
-	return n.router.Dial(log.id.Context(f.ctx), d, s.resolver, p.routes(f.a.addr), query)
+	return n.router.Dial(ctx, d, s.resolver, p.routes(f.a.addr), query)
 }
 
 func handleStream(ctx context.Context, id int64, local net.Conn, dst adapter.Destination) error {

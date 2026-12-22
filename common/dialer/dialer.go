@@ -87,14 +87,19 @@ func (d Dialer) open(ctx context.Context, dst netip.AddrPort, bind netip.Addr) (
 }
 
 func connect(ctx context.Context, to netip.AddrPort, bind netip.Addr) (net.Conn, error) {
-	d := net.Dialer{}
+	var local netip.AddrPort
 	if bind.IsValid() {
 		if bind.Is4() != to.Addr().Is4() {
 			return nil, logging.NewError("incompatible_source", "incompatible source address")
 		}
-		d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(bind, 0))
+		local = netip.AddrPortFrom(bind, 0)
 	}
-	return d.DialContext(ctx, "tcp", to.String())
+	var d net.Dialer
+	conn, err := d.DialTCP(ctx, "tcp", local, to)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
 
 func ConnectUDP(ctx context.Context, to netip.AddrPort, bind netip.Addr) (net.Conn, error) {

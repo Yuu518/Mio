@@ -9,6 +9,50 @@ import (
 
 func init() {
 	spliceTCP = splice
+	tryWriteTCP = tryWrite
+	waitReadTCP = waitRead
+}
+
+func waitRead(src *net.TCPConn) error {
+	raw, err := src.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var b [1]byte
+	var readErr error
+	checked := false
+	err = raw.Read(func(fd uintptr) bool {
+		if checked {
+			return true
+		}
+		checked = true
+		_, _, err := syscall.Recvfrom(int(fd), b[:], syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+		switch err {
+		case syscall.EAGAIN:
+			return false
+		case nil, syscall.EINTR, syscall.ENOSYS, syscall.EPERM, syscall.EOPNOTSUPP:
+		default:
+			readErr = err
+		}
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	return readErr
+}
+
+func tryWrite(dst *net.TCPConn, data []byte) int {
+	raw, err := dst.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	var n int
+	raw.Write(func(fd uintptr) bool {
+		n, _ = syscall.SendmsgN(int(fd), data, nil, nil, syscall.MSG_DONTWAIT|syscall.MSG_NOSIGNAL)
+		return true
+	})
+	return n
 }
 
 func splice(ctx context.Context, src, dst *net.TCPConn, d direction) (bool, error) {

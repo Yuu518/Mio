@@ -37,7 +37,7 @@ func check(t testing.TB, err error) {
 	}
 }
 
-func echo(t *testing.T) netip.AddrPort {
+func echo(t testing.TB) netip.AddrPort {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	check(t, err)
 	var wg sync.WaitGroup

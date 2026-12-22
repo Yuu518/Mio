@@ -15,11 +15,11 @@ import (
 	"github.com/database64128/shadowsocks-go/ss2022"
 	"github.com/sagernet/sing-shadowsocks/shadowaead"
 	ss "github.com/sagernet/sing-shadowsocks/shadowaead_2022"
-	"github.com/sagernet/sing/common/auth"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/zeebo/blake3"
 
 	"mio/adapter"
+	"mio/common/tcpio"
 	"mio/protocol/singbridge"
 )
 
@@ -61,9 +61,9 @@ func streamCipher(key, salt []byte) (*ss2022.ShadowStreamCipher, error) {
 
 var readers = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, smallFrameSize+frameOverhead) }}
 
-func streamInput(c net.Conn) *singbridge.BufferedConn {
+func streamInput(c net.Conn, source io.Reader) *singbridge.BufferedConn {
 	r := readers.Get().(*bufio.Reader)
-	r.Reset(c)
+	r.Reset(source)
 	return &singbridge.BufferedConn{Conn: c, Reader: r}
 }
 
@@ -73,13 +73,14 @@ func releaseInput(c *singbridge.BufferedConn) {
 }
 
 func (s *service2022) stream(ctx context.Context, c net.Conn) error {
-	input := streamInput(c)
+	bulk := tcpio.New(c)
+	input := streamInput(c, bulk)
 	defer releaseInput(input)
 	header, err := input.Reader.Peek(s.header)
 	if err != nil {
 		return err
 	}
-	stream := &stream2022{BufferedConn: input, key: s.key}
+	stream := &stream2022{BufferedConn: input, key: s.key, bulk: bulk}
 	salt := stream.salt[:len(s.key)]
 	copy(salt, header)
 	if s.salts.TryContains(stream.salt) {
@@ -159,21 +160,26 @@ func (s *service2022) stream(ctx context.Context, c net.Conn) error {
 		dst = M.ParseSocksaddrHostPort(addr.Domain(), dst.Port)
 	}
 	h := singbridge.Handler{Handle: s.handle}
-	return h.NewConnection(auth.ContextWithUser(ctx, id), stream, M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr()), Destination: dst})
+	return h.AuthenticatedStream(ctx, id, stream, dst)
 }
 
 type stream2022 struct {
 	*singbridge.BufferedConn
+	frameReader
+	bulk           io.ReadWriter
 	key            []byte
 	salt           [32]byte
 	reader, writer *ss2022.ShadowStreamCipher
 	length         [2 + shadowaead.Overhead]byte
-	next           [2 + shadowaead.Overhead]byte
+	next           [64]byte
 	nextPos        int
 	nextEnd        int
 	pendingSize    int
-	pending        *frame2022
 	writeMu        sync.Mutex
+}
+
+type frameReader struct {
+	pending *frame2022
 }
 
 type frame2022 struct {
@@ -219,12 +225,20 @@ func takeFrame(size int) *frame2022 {
 
 func (f *frame2022) Bytes() []byte { return f.data[f.pos:] }
 func (f *frame2022) RawCap() int   { return cap(f.data) }
+func (f *frame2022) AppendTail(p []byte) bool {
+	if len(p) > frameOverhead || len(p) > cap(f.data)-len(f.data) {
+		return false
+	}
+	f.data = append(f.data, p...)
+	return true
+}
+
 func (f *frame2022) Release() {
 	f.pos = 0
 	f.pool.Put(f)
 }
 
-func (c *stream2022) releasePending() {
+func (c *frameReader) releasePending() {
 	if c.pending != nil {
 		c.pending.Release()
 		c.pending = nil
@@ -279,7 +293,7 @@ func (c *stream2022) readPayloadAhead(dst []byte, n int) error {
 	}
 	buf := dst[:n+len(c.next)]
 	for got < n {
-		r, err := c.Conn.Read(buf[got:])
+		r, err := c.bulk.Read(buf[got:])
 		got += r
 		if got >= n {
 			break
@@ -346,10 +360,7 @@ func (c *stream2022) Read(p []byte) (int, error) {
 		}
 	}
 	n := copy(p, c.pending.Bytes())
-	c.pending.pos += n
-	if c.pending.pos == len(c.pending.data) {
-		c.releasePending()
-	}
+	c.DiscardInitialPayload(n)
 	return n, nil
 }
 
@@ -389,9 +400,7 @@ func (c *stream2022) TryReadChunk() (adapter.Buffer, error) {
 	if c.wireBuffered() < c.pendingSize+shadowaead.Overhead {
 		return nil, nil
 	}
-	size := c.pendingSize
-	c.pendingSize = 0
-	return c.readPayload(size, nil)
+	return c.ReadChunk()
 }
 
 func (c *stream2022) nextLength() (int, error) {
@@ -425,11 +434,18 @@ func (c *stream2022) YieldAfterChunk(active bool) bool {
 
 func (c *stream2022) HasInitialPayload() bool { return c.pending != nil }
 
-func (c *stream2022) InitialPayload() []byte {
+func (c *frameReader) InitialPayload() []byte {
 	if c.pending == nil {
 		return nil
 	}
 	return c.pending.Bytes()
+}
+
+func (c *frameReader) DiscardInitialPayload(n int) {
+	c.pending.pos += n
+	if c.pending.pos == len(c.pending.data) {
+		c.releasePending()
+	}
 }
 
 func (c *stream2022) overhead() int {
@@ -493,7 +509,7 @@ func (c *stream2022) writeFrame(buf, p []byte) (int, error) {
 		out = c.writer.EncryptInPlace(header)
 	}
 	out = c.writer.EncryptAppend(out, p)
-	written, err := c.Conn.Write(out)
+	written, err := c.bulk.Write(out)
 	if err != nil {
 		return 0, err
 	}

@@ -6,12 +6,14 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"mio/adapter"
 	"mio/common/bittorrent"
 	"mio/common/ratelimit"
+	"mio/common/tcpio"
 	"mio/service/accounting"
 )
 
@@ -100,7 +102,15 @@ func (d direction) writeBuffers(ctx context.Context, dst io.Writer, vec *net.Buf
 		return err
 	}
 	*vec = slices
-	n, err := vec.WriteTo(dst)
+	var n int64
+	var err error
+	if w, ok := dst.(interface {
+		WriteBuffers(*net.Buffers) (int64, error)
+	}); ok {
+		n, err = w.WriteBuffers(vec)
+	} else {
+		n, err = vec.WriteTo(dst)
+	}
 	*vec = nil
 	d.sent(int(n))
 	if err == nil && int(n) != total {
@@ -196,6 +206,13 @@ func (buffers *Buffers) forwardChunks(ctx context.Context, src adapter.StreamRea
 	}
 	var batch *chunkBatch
 	write := dst.Write
+	if _, ok := src.(adapter.FramedConn); ok {
+		writer := tcpio.New(dst)
+		write = writer.Write
+		if _, ok := dst.(*net.TCPConn); ok {
+			rawDst = writer
+		}
+	}
 	for {
 		b, err := src.ReadChunk()
 		if b != nil {
@@ -231,7 +248,11 @@ func (buffers *Buffers) forwardChunks(ctx context.Context, src adapter.StreamRea
 			var writeErr error
 			if count > 1 {
 				batch.chunks[0], batch.slices[0] = b, data
-				writeErr = d.writeBuffers(ctx, rawDst, &batch.vec, batch.slices[:count], total)
+				if first, ok := b.(interface{ AppendTail([]byte) bool }); count == 2 && ok && first.AppendTail(batch.slices[1]) {
+					writeErr = d.write(ctx, write, b.Bytes())
+				} else {
+					writeErr = d.writeBuffers(ctx, rawDst, &batch.vec, batch.slices[:count], total)
+				}
 				releaseChunks(batch.chunks[:count])
 				clear(batch.slices[:count])
 			} else {
@@ -262,6 +283,19 @@ func (buffers *Buffers) forwardChunks(ctx context.Context, src adapter.StreamRea
 }
 
 var spliceTCP func(context.Context, *net.TCPConn, *net.TCPConn, direction) (bool, error)
+var tryWriteTCP func(*net.TCPConn, []byte) int
+var waitReadTCP func(*net.TCPConn) error
+
+func (buffers *Buffers) idleReader(from net.Conn, to any, n int, schedule *chunkSchedule, active *atomic.Int64) *net.TCPConn {
+	if waitReadTCP == nil || n > 2048 || buffers.chunkReaders.Load() < 64 {
+		return nil
+	}
+	if _, ok := to.(adapter.FramedConn); !ok || schedule.active(active.Load(), true) {
+		return nil
+	}
+	tcp, _ := from.(*net.TCPConn)
+	return tcp
+}
 
 func prepareWrite(to net.Conn, buf []byte, frameSize int) ([]byte, func([]byte) (int, error)) {
 	write := to.Write
@@ -304,9 +338,14 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction
 	spliced := spliceTCP == nil || frameSize != 0 || (src == nil && !dynamicSrc) || (!plainTCP && !dynamicDst)
 	early := prefersLargeBuffer(to) || prefersLargeBuffer(from)
 	transferred, full := 0, 0
+	var schedule chunkSchedule
 	data, write := prepareWrite(to, buf, frameSize)
+	read := from.Read
+	if _, ok := to.(adapter.FramedConn); ok {
+		read = tcpio.New(from).Read
+	}
 	for {
-		n, err := from.Read(data)
+		n, err := read(data)
 		if n > 0 {
 			if e := d.forward(ctx, write, data[:n], filter); e != nil {
 				return e
@@ -356,6 +395,14 @@ func (buffers *Buffers) pump(ctx context.Context, from, to net.Conn, d direction
 			}
 			if size != len(buf) {
 				data, write = prepareWrite(to, buf, frameSize)
+			} else if err == nil && frameSize > 0 && size == medium {
+				if tcp := buffers.idleReader(from, to, n, &schedule, d.active); tcp != nil {
+					buffers.recycle(buf)
+					buf, data, write = nil, nil, nil
+					err = waitReadTCP(tcp)
+					buf = take(buffers.medium, size)
+					data, write = prepareWrite(to, buf, frameSize)
+				}
 			}
 		}
 		if err != nil {
@@ -374,9 +421,11 @@ func (buffers *Buffers) pumpFrames(ctx context.Context, from net.Conn, to adapte
 	}()
 	data, write := to.PrepareWrite(b.Bytes())
 	transferred, full := 0, 0
+	var schedule chunkSchedule
 	large := false
+	reader := tcpio.New(from)
 	for {
-		n, err := from.Read(data)
+		n, err := reader.Read(data)
 		if n > 0 {
 			if e := d.write(ctx, write, data[:n]); e != nil {
 				return e
@@ -398,6 +447,19 @@ func (buffers *Buffers) pumpFrames(ctx context.Context, from net.Conn, to adapte
 					full, transferred = 0, 0
 				}
 			}
+			if err == nil {
+				if tcp := buffers.idleReader(from, to, n, &schedule, d.active); tcp != nil {
+					size := medium
+					if large {
+						size = Large
+					}
+					b.Release()
+					b, data, write = nil, nil, nil
+					err = waitReadTCP(tcp)
+					b = to.WriteBuffer(size)
+					data, write = to.PrepareWrite(b.Bytes())
+				}
+			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -413,7 +475,88 @@ func (buffers *Buffers) TCP(ctx context.Context, local, remote net.Conn, c *acco
 }
 
 func (buffers *Buffers) Transfer(ctx context.Context, local, remote net.Conn, c *accounting.Counter, b *Bandwidth, idle, half time.Duration, frameSize int, blockBitTorrent bool, total *Totals) error {
+	if dst, ok := remote.(*net.TCPConn); ok && !blockBitTorrent {
+		if src, ok := local.(adapter.FramedConn); ok {
+			return buffers.transferFrames(ctx, src, dst, c, b, idle, half, frameSize, total)
+		}
+	}
 	return buffers.transfer(ctx, local, remote, c, b, idle, half, frameSize, blockBitTorrent, total, nil)
+}
+
+func (buffers *Buffers) transferFrames(ctx context.Context, local adapter.FramedConn, remote *net.TCPConn, c *accounting.Counter, b *Bandwidth, idle, half time.Duration, frameSize int, total *Totals) error {
+	var upload, download atomic.Int64
+	up := direction{&c.Upload, &b.up, &upload, &total.Upload}
+	if data := local.InitialPayload(); len(data) > 0 && tryWriteTCP != nil && b.up.Load() == nil && ctx.Err() == nil {
+		if n := tryWriteTCP(remote, data); n > 0 {
+			local.DiscardInitialPayload(n)
+			up.sent(n)
+		}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer remote.Close()
+	upload.Store(time.Now().UnixNano())
+	var mu sync.Mutex
+	var timer *time.Timer
+	var deadline time.Time
+	mu.Lock()
+	timer = time.AfterFunc(idle, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if timer == nil {
+			return
+		}
+		remaining := time.Until(deadline)
+		if deadline.IsZero() {
+			remaining = idle - time.Since(time.Unix(0, max(upload.Load(), download.Load())))
+		}
+		if remaining > 0 {
+			timer.Reset(remaining)
+		} else {
+			cancel(context.DeadlineExceeded)
+		}
+	})
+	mu.Unlock()
+	var done sync.WaitGroup
+	done.Add(1)
+	stop := context.AfterFunc(ctx, func() {
+		defer done.Done()
+		remote.Close()
+		if local.SetDeadline(time.Now()) != nil {
+			local.Close()
+		}
+	})
+	finish := func(dst net.Conn, err error) {
+		if err != nil {
+			cancel(err)
+			return
+		}
+		if w, ok := dst.(interface{ CloseWrite() error }); ok {
+			w.CloseWrite()
+		}
+		mu.Lock()
+		if deadline.IsZero() {
+			deadline = time.Now().Add(half)
+			timer.Reset(half)
+		}
+		mu.Unlock()
+	}
+	var worker sync.WaitGroup
+	worker.Go(func() {
+		down := direction{&c.Download, &b.down, &download, &total.Download}
+		finish(local, buffers.pump(ctx, remote, local, down, nil, frameSize, nil))
+	})
+	finish(remote, buffers.forwardChunks(ctx, local, remote, up, nil))
+	worker.Wait()
+	mu.Lock()
+	timer.Stop()
+	timer = nil
+	mu.Unlock()
+	if stop() {
+		done.Done()
+	}
+	done.Wait()
+	return context.Cause(ctx)
 }
 
 func (buffers *Buffers) transfer(ctx context.Context, local, remote net.Conn, c *accounting.Counter, b *Bandwidth, idle, half time.Duration, frameSize int, blockBitTorrent bool, total *Totals, pending *pendingDial) error {
