@@ -32,6 +32,7 @@
     "protocol/shadowsocks/inbound_test.go": "test/_packages/protocol/shadowsocks/inbound_test.go",
     "protocol/singbridge/stream_test.go": "test/_packages/protocol/singbridge/stream_test.go",
     "protocol/snell/inbound_test.go": "test/_packages/protocol/snell/inbound_test.go",
+    "protocol/snell/quic_test.go": "test/_packages/protocol/snell/quic_test.go",
     "protocol/snell/stream_test.go": "test/_packages/protocol/snell/stream_test.go",
     "protocol/snell/upload_linux_test.go": "test/_packages/protocol/snell/upload_linux_test.go",
     "protocol/trojan/inbound_test.go": "test/_packages/protocol/trojan/inbound_test.go",

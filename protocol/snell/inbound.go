@@ -34,11 +34,17 @@ type quicService interface {
 	ParseQUICProxyInit([]byte) (*snell.QUICProxySession, []byte, error)
 }
 
-func (Adapter) New(in option.Inbound, cred adapter.Credentials, handle adapter.Handle) (*adapter.Server, error) {
-	return newServer(in, cred, handle, nil, new(quicSessions))
+type panelState struct {
+	usage    *activity
+	v5       *snellv5.Service
+	profiles profiles
 }
 
-func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handle, previous *activity, sessions *quicSessions) (*adapter.Server, error) {
+func (Adapter) New(in option.Inbound, cred adapter.Credentials, handle adapter.Handle) (*adapter.Server, error) {
+	return newServer(in, cred, handle, panelState{}, new(quicSessions))
+}
+
+func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handle, previous panelState, sessions *quicSessions) (*adapter.Server, error) {
 	if in.TLS != nil || in.Method != "" {
 		return nil, errors.New("invalid Snell options")
 	}
@@ -48,8 +54,9 @@ func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handl
 	}
 	var usage *activity
 	if in.Authentication == "psk" && cred.Users == nil {
-		usage = previous.update(cred, ids, values)
+		usage = previous.usage.update(cred, ids, values)
 	}
+	state := panelState{usage: usage}
 	keys := make([][]byte, len(values))
 	for i, s := range values {
 		keys[i] = []byte(s)
@@ -57,15 +64,13 @@ func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handl
 	h := singbridge.Handler{Handle: handle}
 	if usage != nil && handle.Stream != nil {
 		h.Stream = func(ctx context.Context, id int64, c net.Conn, dst adapter.Destination) error {
-			usage.record(id)
+			recordActivity(ctx, id)
 			return handle.Stream(ctx, id, c, dst)
 		}
 	}
 	if handle.Packet != nil {
 		h.Packet = func(ctx context.Context, id int64, src netip.Addr, local adapter.Datagrams) error {
-			if usage != nil {
-				usage.record(id)
-			}
+			recordActivity(ctx, id)
 			return handle.Packet(ctx, id, src, packetStream(local))
 		}
 	}
@@ -104,6 +109,12 @@ func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handl
 			if e != nil {
 				return nil, e
 			}
+			if usage != nil && in.Version == 5 {
+				if previous.v5 != nil {
+					svc.Service = previous.v5
+				}
+				state.v5 = svc.Service
+			}
 			err = svc.UpdateUsers(ids, keys)
 			v5 = svc
 		}
@@ -129,6 +140,8 @@ func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handl
 		opts := snellv6.ServerOptions{PSK: psk, Mode: mode, MultiUserAuthentication: auth, Handler: h}
 		if in.UserID != 0 {
 			service, err = snellv6.NewService(opts)
+		} else if usage != nil && mode == snellv6.ModeDefault {
+			service, state.profiles, err = previous.profiles.update(opts, ids, keys)
 		} else {
 			svc, e := snellv6.NewMultiService[int64](opts)
 			if e != nil {
@@ -145,7 +158,10 @@ func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handl
 	}
 	server := singbridge.WrapUser(service, in.UserID)
 	if udp {
-		proxy := &quicProxy{sessions: sessions, service: v5, single: in.UserID, handle: h.Handle}
+		proxy := &quicProxy{sessions: sessions, service: v5, single: in.UserID, handle: h.Handle, usage: usage}
+		if in.Authentication == "psk" {
+			proxy.users = cred
+		}
 		server.Packet = proxy.packet
 	}
 	serve := server.TCP
@@ -154,6 +170,9 @@ func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handl
 		start = newUnshapedReader
 	}
 	server.TCP = func(ctx context.Context, c net.Conn) error {
+		if usage != nil {
+			ctx = context.WithValue(ctx, activityKey{}, usage)
+		}
 		if in.Version == 6 && in.Mode != "unshaped" {
 			return serve(ctx, &recordConn{singbridge.NewFrameConn(c)})
 		}
@@ -163,21 +182,18 @@ func newServer(in option.Inbound, cred adapter.Credentials, handle adapter.Handl
 		}
 		return serve(ctx, input)
 	}
+	shaped := in.Version == 6 && in.Mode != "unshaped"
 	if in.Version == 5 {
-		server.Connected = buffered
 		server.TCPFrameSize = snell.MaxPayloadLen
-	} else {
-		shaped := in.Mode != "unshaped"
-		if !shaped {
-			server.TCPFrameSize = math.MaxUint16
-		}
-		server.Connected = func(local, remote net.Conn) (net.Conn, error) {
-			return bufferedRecords(local, remote, shaped)
-		}
+	} else if !shaped {
+		server.TCPFrameSize = math.MaxUint16
+	}
+	server.Connected = func(local, remote net.Conn) (net.Conn, error) {
+		return bufferedRecords(local, remote, shaped)
 	}
 	if usage != nil {
 		server.Rekey = func(next adapter.Credentials) (*adapter.Server, error) {
-			return newServer(in, next, handle, usage, sessions)
+			return newServer(in, next, handle, state, sessions)
 		}
 	}
 	return server, nil

@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"testing"
 	"time"
 
+	snell "github.com/sagernet/sing-snell"
+	"github.com/sagernet/sing-snell/snellv5"
 	"github.com/sagernet/sing-snell/snellv6"
 
 	"mio/adapter"
@@ -67,6 +70,165 @@ func TestPanelActivity(t *testing.T) {
 			t.Fatal("duplicate PSK accepted")
 		}
 	}
+}
+
+func TestPanelDecay(t *testing.T) {
+	a := &activity{hits: make(map[int64]uint64)}
+	for range 1023 {
+		a.record(1)
+	}
+	a.record(2)
+	if a.hits[1] != 511 || a.hits[2] != 1 {
+		t.Fatal(a.hits)
+	}
+	for range 1024 {
+		a.record(3)
+	}
+	if a.hits[2] != 0 || a.hits[3] <= a.hits[1] {
+		t.Fatal(a.hits)
+	}
+}
+
+func TestPanelV5Cache(t *testing.T) {
+	var cred adapter.Credentials
+	edit := cred.Indexed.Edit()
+	edit.Set(1, adapter.Credential{Key: "first-password"})
+	cred.Indexed = edit.Finish()
+	s := new(quicSessions)
+	h := adapter.Handle{Packet: func(context.Context, int64, netip.Addr, adapter.Datagrams) error { return nil }}
+	before, err := newServer(option.Inbound{Version: 5, Authentication: "psk"}, cred, h, panelState{}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Packet(t.Context(), nil)
+	first := s.current.service.(*snellv5.MultiService[int64])
+	edit.Set(2, adapter.Credential{Key: "second-password"})
+	next, err := before.Rekey(adapter.Credentials{Indexed: edit.Finish()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Packet(t.Context(), nil)
+	second := s.current.service.(*snellv5.MultiService[int64])
+	if first == second || first.Service != second.Service {
+		t.Fatal("expected separate user indexes with shared v5 service")
+	}
+}
+
+func TestPanelProfiles(t *testing.T) {
+	opts := snellv6.ServerOptions{MultiUserAuthentication: snell.MultiUserAuthenticationPSK}
+	ids := []int64{1, 2, 3}
+	keys := [][]byte{[]byte("first-password"), []byte("second-password"), []byte("third-password")}
+	original, old, err := profiles(nil).update(opts, ids, keys)
+	if err != nil || len(old) != 3 {
+		t.Fatal("missing profiles", err)
+	}
+	for i, key := range keys {
+		ids := []int64{ids[i], 4}
+		keys := [][]byte{key, []byte("fourth-password")}
+		next, updated, err := old.update(opts, ids, keys)
+		if err != nil || next == original || len(updated) != 2 {
+			t.Fatal("invalid profile update", err)
+		}
+		native, err := snellv6.NewMultiService[int64](opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = native.UpdateUsers(ids, keys); err != nil {
+			t.Fatal(err)
+		}
+		_, expected := profileFields(native)
+		before, _ := profileFields(original)
+		after, head := profileFields(next)
+		if *head != *expected || len(*after) != 2 || len(*before) != 3 || (*after)[string(key)] != (*before)[string(key)] || (*after)["fourth-password"] == nil {
+			t.Fatal("incorrect profile reuse")
+		}
+	}
+	if _, _, err := old.update(opts, ids[:1], [][]byte{[]byte("short")}); err == nil {
+		t.Fatal("invalid key accepted")
+	}
+}
+
+func profileUsers() ([]int64, [][]byte) {
+	ids, keys := make([]int64, 256), make([][]byte, 256)
+	for i := range ids {
+		ids[i], keys[i] = int64(i+1), []byte(fmt.Sprintf("snell-password-%d", i))
+	}
+	return ids, keys
+}
+
+func TestPanelProfileBatches(t *testing.T) {
+	opts := snellv6.ServerOptions{MultiUserAuthentication: snell.MultiUserAuthenticationPSK}
+	ids, keys := profileUsers()
+	original, old, err := profiles(nil).update(opts, ids, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := string(keys[0])
+	keys[0] = []byte("rotated-password")
+	next, _, err := old.update(opts, ids, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := profileFields(original)
+	after, size := profileFields(next)
+	if (*after)[removed] != nil || (*before)[removed] == nil || (*after)[string(keys[0])] == nil {
+		t.Fatal("incorrect profile replacement")
+	}
+	reused := 0
+	for _, key := range keys {
+		if (*after)[string(key)] == nil {
+			t.Fatal("missing profile")
+		}
+		if (*after)[string(key)] == (*before)[string(key)] {
+			reused++
+		}
+	}
+	native, err := snellv6.NewMultiService[int64](opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = native.UpdateUsers(ids, keys); err != nil {
+		t.Fatal(err)
+	}
+	_, expected := profileFields(native)
+	if reused < len(keys)-32 || *size != *expected {
+		t.Fatal(reused, *size, *expected)
+	}
+}
+
+func BenchmarkPanelProfiles(b *testing.B) {
+	opts := snellv6.ServerOptions{MultiUserAuthentication: snell.MultiUserAuthenticationPSK}
+	ids, keys := profileUsers()
+	_, old, err := profiles(nil).update(opts, ids, keys)
+	if err != nil {
+		b.Fatal(err)
+	}
+	keys[0] = []byte("rotated-password")
+	b.Run("full", func(b *testing.B) {
+		for b.Loop() {
+			svc, err := snellv6.NewMultiService[int64](opts)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err = svc.UpdateUsers(ids, keys); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("cold", func(b *testing.B) {
+		for b.Loop() {
+			if _, _, err := profiles(nil).update(opts, ids, keys); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("incremental", func(b *testing.B) {
+		for b.Loop() {
+			if _, _, err := old.update(opts, ids, keys); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
 
 func TestPacketStream(t *testing.T) {
@@ -196,19 +358,15 @@ func TestSmallUploadReads(t *testing.T) {
 				if !bytes.Equal(data, payload) || raw.reads-start > 1 {
 					t.Errorf("small frame required %d reads", raw.reads-start)
 				}
-				if tc.version == 6 {
-					writer, ok := c.(adapter.StreamWriter)
-					if !ok {
-						return errors.New("missing Snell record writer")
-					}
-					window, write := writer.PrepareWrite(make([]byte, 8192))
-					if len(window) >= 8192 || len(window) < len(data) {
-						return errors.New("unexpected small buffer headroom")
-					}
-					_, err = write(window[:copy(window, data)])
-					return err
+				writer, ok := c.(adapter.StreamWriter)
+				if !ok {
+					return errors.New("missing Snell record writer")
 				}
-				_, err = c.Write(data)
+				window, write := writer.PrepareWrite(make([]byte, 8192))
+				if len(window) >= 8192 || len(window) < len(data) {
+					return errors.New("unexpected small buffer headroom")
+				}
+				_, err = write(window[:copy(window, data)])
 				return err
 			}}
 			var err error
@@ -356,7 +514,7 @@ func TestUploadRecords(t *testing.T) {
 
 func TestRecordWrites(t *testing.T) {
 	const key = "snell-record-test"
-	for _, mode := range []string{"default", "unshaped"} {
+	for _, mode := range []string{"v5", "default", "unshaped"} {
 		t.Run(mode, func(t *testing.T) {
 			client, raw := tcpPair(t)
 			payload := bytes.Repeat([]byte{1, 4, 9, 16, 25}, 12000)
@@ -388,7 +546,11 @@ func TestRecordWrites(t *testing.T) {
 			}}
 			cred := adapter.Credentials{Users: map[int64]adapter.Credential{7: {Key: key}}}
 			var err error
-			server, err = (Adapter{}).New(option.Inbound{Version: 6, Mode: mode, UserID: 7}, cred, h)
+			in := option.Inbound{Version: 6, Mode: mode, UserID: 7}
+			if mode == "v5" {
+				in.Version, in.Mode = 5, ""
+			}
+			server, err = (Adapter{}).New(in, cred, h)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -398,7 +560,9 @@ func TestRecordWrites(t *testing.T) {
 				raw.Close()
 			}()
 			name := "snell6"
-			if mode == "unshaped" {
+			if mode == "v5" {
+				name = "snell5"
+			} else if mode == "unshaped" {
 				name += "-unshaped"
 			}
 			c, err := testclient.Dial(client, netip.MustParseAddrPort("127.0.0.1:443"), name, key, "")
@@ -411,8 +575,10 @@ func TestRecordWrites(t *testing.T) {
 					t.Fatal(size, err)
 				}
 			}
-			if err = c.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
-				t.Fatal(err)
+			if in.Version == 6 {
+				if err = c.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err = c.Read(reply); err != io.EOF {
 				t.Fatal("end of response", err)
