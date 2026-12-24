@@ -29,9 +29,10 @@ func (d Dialer) proxy(ctx context.Context, t *rule.Table, o option.Outbound, net
 	if network == "tcp" && d.EarlyData && client.EarlyTCP != nil {
 		open = client.EarlyTCP
 	}
-	d.Connect = nil
+	d.proxied = true
 	if network == "udp" {
 		open = client.UDP
+		d.Connect = nil
 		if client.NativeUDP {
 			d.Connect = ConnectUDP
 		}

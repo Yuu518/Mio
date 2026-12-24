@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"mio/adapter"
 	logging "mio/log"
 	"mio/option"
 	"mio/route/rule"
@@ -493,6 +494,228 @@ func TestDirectDialDiscardsFailedOrCancelledResult(t *testing.T) {
 		if !errors.Is(a.SetDeadline(time.Now()), io.ErrClosedPipe) {
 			t.Fatal("discarded socket still open")
 		}
+	}
+}
+
+func TestBackupDial(t *testing.T) {
+	hang := time.Hour
+	for _, tc := range []struct {
+		name        string
+		delays      []time.Duration
+		errs        []error
+		want        time.Duration
+		attempts    int
+		winner      int
+		err         error
+		dialTimeout time.Duration
+	}{
+		{name: "fast", delays: []time.Duration{499 * time.Millisecond}, want: 499 * time.Millisecond, attempts: 1},
+		{name: "backup wins", delays: []time.Duration{hang, 80 * time.Millisecond}, want: 580 * time.Millisecond, attempts: 2, winner: 1},
+		{name: "first wins late", delays: []time.Duration{600 * time.Millisecond, hang}, want: 600 * time.Millisecond, attempts: 2},
+		{name: "early failure", delays: []time.Duration{10 * time.Millisecond}, errs: []error{syscall.ECONNREFUSED}, want: 10 * time.Millisecond, attempts: 1, err: syscall.ECONNREFUSED},
+		{name: "backup fails", delays: []time.Duration{900 * time.Millisecond, 0}, errs: []error{nil, syscall.ENETUNREACH}, want: 900 * time.Millisecond, attempts: 2},
+		{name: "first fails late", delays: []time.Duration{600 * time.Millisecond, 200 * time.Millisecond}, errs: []error{syscall.EHOSTUNREACH}, want: 700 * time.Millisecond, attempts: 2, winner: 1},
+		{name: "both fail", delays: []time.Duration{700 * time.Millisecond, 0}, errs: []error{syscall.EHOSTUNREACH, syscall.ENETUNREACH}, want: 700 * time.Millisecond, attempts: 2, err: syscall.EHOSTUNREACH},
+		{name: "timeout", delays: []time.Duration{hang, hang}, want: 5 * time.Second, attempts: 2, err: context.DeadlineExceeded},
+		{name: "short timeout", delays: []time.Duration{hang}, want: 300 * time.Millisecond, attempts: 1, err: context.DeadlineExceeded, dialTimeout: 300 * time.Millisecond},
+		{name: "timeout before backup", delays: []time.Duration{hang}, want: backupInterval - 1, attempts: 1, err: context.DeadlineExceeded, dialTimeout: backupInterval - 1},
+		{name: "timeout after backup", delays: []time.Duration{hang, hang}, want: backupInterval + time.Millisecond, attempts: 2, err: context.DeadlineExceeded, dialTimeout: backupInterval + time.Millisecond},
+	} {
+		for _, concurrent := range []bool{false, true} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					dst := netip.MustParseAddrPort("[2001:db8::1]:443")
+					var count atomic.Int64
+					var conns [2]net.Conn
+					d := Dialer{Timeout: 5 * time.Second, Concurrent: concurrent}
+					if tc.dialTimeout > 0 {
+						d.Timeout = tc.dialTimeout
+					}
+					d.Connect = func(ctx context.Context, to netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+						i := int(count.Add(1)) - 1
+						if to != dst || i >= len(tc.delays) {
+							t.Error("unexpected dial", i, to)
+							return nil, net.ErrClosed
+						}
+						select {
+						case <-time.After(tc.delays[i]):
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+						if i < len(tc.errs) && tc.errs[i] != nil {
+							return nil, tc.errs[i]
+						}
+						a, b := net.Pipe()
+						b.Close()
+						conns[i] = a
+						return a, nil
+					}
+					start := time.Now()
+					conn, out, err := d.DialResult(t.Context(), policy(t), rule.Query{Network: "tcp", IP: dst.Addr(), Port: dst.Port()})
+					if elapsed := time.Since(start); elapsed != tc.want || out.Attempts != tc.attempts || out.Stage != "dial" {
+						t.Fatal(elapsed, out)
+					}
+					if !errors.Is(err, tc.err) || (conn == nil) != (tc.err != nil) {
+						t.Fatal(conn, err)
+					}
+					if conn != nil {
+						if conn != conns[tc.winner] {
+							t.Fatal("wrong connection returned")
+						}
+						conn.Close()
+					}
+					synctest.Wait()
+					if n := int(count.Load()); n != tc.attempts {
+						t.Fatal("unexpected dial count", n)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestBackupDialAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var count atomic.Int64
+		d := Dialer{Timeout: backupInterval, Connect: func(ctx context.Context, _ netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+			count.Add(1)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		for i := range int64(500) {
+			start := time.Now()
+			_, out, err := d.DialResult(t.Context(), policy(t), rule.Query{Network: "tcp", IP: netip.MustParseAddr("192.0.2.1"), Port: 443})
+			synctest.Wait()
+			if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != backupInterval || out.Attempts != 1 || count.Load() != i+1 {
+				t.Fatal(i, out, count.Load(), time.Since(start), err)
+			}
+		}
+	})
+}
+
+func TestBackupDialClosesLateConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		late, peer := net.Pipe()
+		defer peer.Close()
+		var count atomic.Int64
+		d := Dialer{Timeout: 5 * time.Second, Connect: func(context.Context, netip.AddrPort, netip.Addr) (net.Conn, error) {
+			if count.Add(1) == 1 {
+				time.Sleep(time.Second)
+				return late, nil
+			}
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		}}
+		conn, err := d.Dial(t.Context(), policy(t), rule.Query{Network: "tcp", IP: netip.MustParseAddr("192.0.2.1"), Port: 443})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err = peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatal("late connection not closed", err)
+		}
+	})
+}
+
+func TestBackupDialCancelled(t *testing.T) {
+	for _, after := range []time.Duration{100 * time.Millisecond, backupInterval, 700 * time.Millisecond} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			time.AfterFunc(after, cancel)
+			d := Dialer{Timeout: 5 * time.Second, Connect: func(ctx context.Context, _ netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}}
+			start := time.Now()
+			conn, err := d.Dial(ctx, policy(t), rule.Query{Network: "tcp", IP: netip.MustParseAddr("192.0.2.1"), Port: 443})
+			if conn != nil || !errors.Is(err, context.Canceled) || time.Since(start) != after {
+				t.Fatal(conn, err, time.Since(start))
+			}
+		})
+	}
+}
+
+func TestBackupDialSkipsProxy(t *testing.T) {
+	var c option.Options
+	c.Route.Final = "upstream"
+	c.Outbounds = []option.Outbound{{Name: "upstream", Type: "socks", Proxy: option.Proxy{Host: "198.51.100.1", Port: 1080}}}
+	table, err := rule.New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		endpoint := netip.MustParseAddrPort("198.51.100.1:1080")
+		target := netip.MustParseAddrPort("192.0.2.1:443")
+		var dials, opens atomic.Int64
+		d := Dialer{Timeout: 5 * time.Second}
+		d.Clients = map[string]*adapter.Client{"upstream": {TCP: func(conn net.Conn, dst netip.AddrPort) (net.Conn, error) {
+			opens.Add(1)
+			if dst != target {
+				t.Error("unexpected proxy target", dst)
+			}
+			return conn, nil
+		}}}
+		d.Connect = func(_ context.Context, to netip.AddrPort, _ netip.Addr) (net.Conn, error) {
+			dials.Add(1)
+			if to != endpoint {
+				t.Error("unexpected dial", to)
+			}
+			time.Sleep(2 * time.Second)
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		}
+		start := time.Now()
+		conn, out, err := d.DialResult(t.Context(), table, rule.Query{Network: "tcp", IP: target.Addr(), Port: target.Port()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		elapsed := time.Since(start)
+		time.Sleep(5 * time.Second)
+		if elapsed != 2*time.Second || out.Action != "upstream" || out.Attempts != 1 || dials.Load() != 1 || opens.Load() != 1 {
+			t.Fatal(elapsed, out, dials.Load(), opens.Load())
+		}
+	})
+}
+
+func TestBackupDialScope(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		q    rule.Query
+		d    Dialer
+	}{
+		{"udp", rule.Query{Network: "udp", IP: netip.MustParseAddr("192.0.2.1"), Port: 443}, Dialer{}},
+		{"domain", rule.Query{Network: "tcp", Domain: "single.example", Port: 443}, Dialer{Resolver: answers(func(_ context.Context, v6 bool) []netip.Addr {
+			if v6 {
+				return nil
+			}
+			return []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+		})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := tc.d
+				d.Timeout = 5 * time.Second
+				d.Connect = func(context.Context, netip.AddrPort, netip.Addr) (net.Conn, error) {
+					time.Sleep(2 * time.Second)
+					a, b := net.Pipe()
+					b.Close()
+					return a, nil
+				}
+				start := time.Now()
+				conn, out, err := d.DialResult(t.Context(), policy(t), tc.q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn.Close()
+				if elapsed := time.Since(start); elapsed != 2*time.Second || out.Attempts != 1 {
+					t.Fatal(elapsed, out)
+				}
+			})
+		})
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 const (
 	preferredDNSWait = 50 * time.Millisecond
 	dialInterval     = 300 * time.Millisecond
+	backupInterval   = 500 * time.Millisecond
 	maxExtraAttempts = 8
 )
 
@@ -41,6 +42,7 @@ type Dialer struct {
 	Sockets     *atomic.Int64
 	SocketLimit int64
 	Connect     func(context.Context, netip.AddrPort, netip.Addr) (net.Conn, error)
+	proxied     bool
 }
 
 type countedConn struct {
@@ -209,6 +211,77 @@ func (a attempt) finish(ctx context.Context, conn net.Conn, err error, lost bool
 	logging.FromContext(ctx).Debug(msg, fields...)
 }
 
+type dialFunc func(context.Context, attempt) (net.Conn, error)
+
+type dialResult struct {
+	attempt
+	conn net.Conn
+	err  error
+}
+
+func (a attempt) run(ctx context.Context, dial dialFunc, results chan<- dialResult) {
+	conn, err := dial(ctx, a)
+	if err != nil && conn != nil {
+		conn.Close()
+		conn = nil
+	}
+	select {
+	case results <- dialResult{a, conn, err}:
+	case <-ctx.Done():
+		if conn != nil {
+			conn.Close()
+		}
+		a.finish(ctx, nil, err, true)
+	}
+}
+
+func (r dialResult) settle(ctx context.Context, cancel context.CancelCauseFunc) (net.Conn, bool, error) {
+	if err := ctx.Err(); err != nil {
+		if r.conn != nil {
+			r.conn.Close()
+		}
+		r.finish(ctx, nil, r.err, true)
+		return nil, true, err
+	}
+	r.finish(ctx, r.conn, r.err, false)
+	if r.err != nil {
+		return nil, false, r.err
+	}
+	cancel(errWinner)
+	return r.conn, true, nil
+}
+
+func (a attempt) runWithBackup(ctx context.Context, dial dialFunc, network string, attempts *int) (net.Conn, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	results := make(chan dialResult)
+	go a.start(ctx, network, "serial").run(ctx, dial, results)
+	var backup <-chan time.Time
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > backupInterval {
+		backup = time.After(backupInterval)
+	}
+	running := 1
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-backup:
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			running++
+			*attempts++
+			a.number = *attempts
+			go a.start(ctx, network, "backup").run(ctx, dial, results)
+		case r := <-results:
+			running--
+			if conn, done, err := r.settle(ctx, cancel); done || running == 0 {
+				return conn, err
+			}
+		}
+	}
+}
+
 func (d Dialer) allows(ipv6 bool) bool {
 	if ipv6 {
 		return d.Strategy != option.OnlyIPv4
@@ -265,6 +338,10 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 		}
 		out.Attempts = 1
 		a := attempt{addr: netip.AddrPortFrom(q.IP.Unmap(), q.Port), decision: out.Decision, number: 1}
+		if q.Network == "tcp" && !d.proxied && t.Proxy(out.Action).Name == "" {
+			conn, err := a.runWithBackup(ctx, dial, q.Network, &out.Attempts)
+			return conn, out, err
+		}
 		a = a.start(ctx, q.Network, "serial")
 		conn, err := dial(ctx, a)
 		if err == nil {
@@ -285,11 +362,6 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 		ipv6        bool
 		ips         []netip.Addr
 		err         error
-	}
-	type result struct {
-		attempt
-		conn net.Conn
-		err  error
 	}
 	prefer6 := d.Strategy == option.PreferIPv6
 	prefer := prefer6 || d.Strategy == option.PreferIPv4
@@ -336,22 +408,7 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 	var delay <-chan time.Time
 	var dnsErr, dialErr error
 	var rejected rule.Decision
-	results := make(chan result)
-	connect := func(a attempt) {
-		conn, err := dial(ctx, a)
-		if err != nil && conn != nil {
-			conn.Close()
-			conn = nil
-		}
-		select {
-		case results <- result{a, conn, err}:
-		case <-ctx.Done():
-			if conn != nil {
-				conn.Close()
-			}
-			a.finish(ctx, nil, err, true)
-		}
-	}
+	results := make(chan dialResult)
 	running, extraRunning := 0, 0
 	preferenceStarted := false
 	for pending > 0 || running > 0 || !queue.empty() {
@@ -393,7 +450,7 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 				out.Stage = "dial"
 				out.Decision = a.decision
 				a.number = out.Attempts
-				go connect(a.start(ctx, q.Network, mode))
+				go a.start(ctx, q.Network, mode).run(ctx, dial, results)
 			}
 		}
 		select {
@@ -437,23 +494,15 @@ func (d Dialer) DialResult(ctx context.Context, t *rule.Table, q rule.Query) (ne
 				extraRunning--
 			}
 			out.Decision = r.decision
-			if ctx.Err() != nil {
-				if r.conn != nil {
-					r.conn.Close()
-				}
-				r.finish(ctx, nil, r.err, true)
-				return nil, out, ctx.Err()
-			}
-			r.finish(ctx, r.conn, r.err, false)
-			if r.conn != nil {
-				cancel(errWinner)
-				return r.conn, out, nil
+			conn, done, err := r.settle(ctx, cancel)
+			if done {
+				return conn, out, err
 			}
 			if !d.Concurrent || running == 0 {
 				delay = nil
 			}
-			if r.err != nil && !errors.Is(r.err, context.Canceled) {
-				dialErr = r.err
+			if !errors.Is(err, context.Canceled) {
+				dialErr = err
 			}
 		}
 	}
