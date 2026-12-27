@@ -58,6 +58,9 @@ func (l *listener) start() error {
 	}
 	opts := l.options
 	opts.TLSConfig = g
+	if opts.UDPDisabled {
+		opts.Context = context.WithoutCancel(opts.Context)
+	}
 	svc, err := hy.NewService[string](opts)
 	if err != nil {
 		return err
@@ -112,9 +115,15 @@ func (g *generation) Accept(ctx context.Context) (*quic.Conn, error) {
 		if !ok {
 			return nil, net.ErrClosed
 		}
+		if g.parent.options.UDPDisabled {
+			stop := context.AfterFunc(g.parent.options.Context, func() { c.CloseWithError(0, "") })
+			context.AfterFunc(c.Context(), func() { stop() })
+		}
 		return c, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-g.parent.options.Context.Done():
+		return nil, net.ErrClosed
 	}
 }
 

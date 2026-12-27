@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -577,6 +578,30 @@ func TestHysteriaCredentialRotation(t *testing.T) {
 	if _, err = b.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
 		t.Fatal("old stream still active", err)
 	}
+}
+
+func TestHysteriaTCPDisconnect(t *testing.T) {
+	cfg, tc := fixture(t, "vless")
+	in := &cfg.Inbounds[0]
+	in.Protocol = "hysteria2"
+	in.Network = []string{"tcp"}
+	in.Users[0].Password, in.Users[0].UUID = in.Users[0].UUID, ""
+	s, err := Start(cfg, include.Lookup)
+	check(t, err)
+	defer s.Close()
+	addr := s.ports[loopback].Conn.LocalAddr()
+	before := runtime.NumGoroutine()
+	for range 16 {
+		client, err := testclient.Connect(addr, tc, testUUID, "")
+		check(t, err)
+		if u, err := client.UDP(); err == nil {
+			u.Close()
+			client.Close()
+			t.Fatal("unexpected UDP support")
+		}
+		check(t, client.Close())
+	}
+	eventually(t, func() bool { return runtime.NumGoroutine() <= before+4 })
 }
 
 func TestHysteria(t *testing.T) {
