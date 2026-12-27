@@ -45,9 +45,13 @@ func (a *session) process(ctx context.Context, n *node) {
 	s := a.server
 	a.singleTCP = n.protocol == "shadowsocks" && !n.multiplex && (n.transport == "" || n.transport == "tcp")
 	a.inbound(a.logID, n)
+	var ws net.Conn
 	defer func() {
 		a.cancel()
 		a.raw.Close()
+		if ws != nil {
+			ws.Close()
+		}
 		s.mu.Lock()
 		delete(s.active, a)
 		if a.owner == nil {
@@ -85,12 +89,16 @@ func (a *session) process(ctx context.Context, n *node) {
 		opt.Serve(ctx, c, n.serve.TCP)
 		return
 	}
-	if n.transport == "ws" || n.transport == "httpupgrade" {
+	framed := n.transport == "ws"
+	if framed || n.transport == "httpupgrade" {
 		var err error
-		c, err = websocket.Upgrade(ctx, c, n.path, n.host, n.transport == "ws")
+		c, err = websocket.Upgrade(ctx, c, n.path, n.host, framed)
 		if err != nil {
 			a.handshakeFailed("upgrade", err)
 			return
+		}
+		if framed {
+			ws = c
 		}
 	}
 	if err := n.serve.TCP(ctx, c); err != nil {

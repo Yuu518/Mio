@@ -79,6 +79,7 @@ route:
 		check(t, raw.SetDeadline(time.Now().Add(4*time.Second)))
 		c, err := testclient.WebSocket(t.Context(), tls.Client(raw, tc), "ws://example.org/stream")
 		check(t, err)
+		t.Cleanup(func() { c.Close() })
 		check(t, testclient.Trojan(c, target, testUUID))
 		exchange(t, c, []byte("Trojan over WebSocket"))
 		return raw

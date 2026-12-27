@@ -28,6 +28,7 @@ func TestUpgrade(t *testing.T) {
 		defer raw.Close()
 		c, err := Upgrade(ctx, raw, "/stream", ln.Addr().String(), true)
 		if err == nil {
+			defer c.Close()
 			_, err = io.CopyN(c, c, 3)
 		}
 		done <- err

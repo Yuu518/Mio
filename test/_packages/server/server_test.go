@@ -15,10 +15,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"mio/include"
 	"mio/option"
@@ -61,7 +63,7 @@ func fixture(t testing.TB, kind string) (option.Options, *tls.Config) {
 	var extra string
 	var key string
 	switch kind {
-	case "vless":
+	case "vless", "vmess", "trojan":
 		ts := httptest.NewTLSServer(nil)
 		pair := ts.TLS.Certificates[0]
 		ts.Close()
@@ -75,8 +77,15 @@ func fixture(t testing.TB, kind string) (option.Options, *tls.Config) {
 		roots.AddCert(cert)
 		tc = &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
 		save("user", []byte(testUUID))
-		extra = "type: vless\n    certificate: cert\n    private-key: key"
+		extra = "type: " + kind + "\n    certificate: cert\n    private-key: key"
 		key = "uuid-file"
+		if kind == "trojan" {
+			key = "password-file"
+		}
+	case "shadowsocks":
+		save("user", []byte(testUUID))
+		extra = "type: shadowsocks\n    cipher: aes-128-gcm"
+		key = "password-file"
 	case "snell5", "snell6":
 		save("user", []byte(testPSK))
 		extra = "type: snell\n    version: " + kind[5:] + "\n    auth: per-user-psk"
@@ -113,11 +122,25 @@ func connectTest(t testing.TB, s *Server, kind string, tc *tls.Config, dst netip
 	check(t, err)
 	t.Cleanup(func() { raw.Close() })
 	check(t, raw.SetDeadline(time.Now().Add(4*time.Second)))
+	if tc != nil {
+		raw = tls.Client(raw, tc)
+	}
+	return dialProtocol(t, s, kind, raw, dst)
+}
+
+func dialProtocol(t testing.TB, s *Server, kind string, raw net.Conn, dst netip.AddrPort) net.Conn {
+	t.Helper()
 	key, method := testPSK, ""
 	switch kind {
-	case "vless":
-		raw = tls.Client(raw, tc)
-		key = testUUID
+	case "trojan":
+		check(t, testclient.Trojan(raw, dst, testUUID))
+		return raw
+	case "vmess":
+		c, err := testclient.VMess(raw, dst, testUUID)
+		check(t, err)
+		return c
+	case "vless", "shadowsocks":
+		key, method = testUUID, s.cfg.Inbounds[0].Method
 	case "ss128", "ss256":
 		in := s.cfg.Inbounds[0]
 		serverKey, e := os.ReadFile(in.ServerKeyFile)
@@ -165,6 +188,54 @@ func TestProtocols(t *testing.T) {
 			check(t, err)
 			if up != uint64(2*len(data)) || up != down {
 				t.Fatalf("unexpected totals %d/%d", up, down)
+			}
+		})
+	}
+}
+
+func TestWebSocketDisconnect(t *testing.T) {
+	for _, kind := range []string{"trojan", "vless", "vmess", "shadowsocks", "ss128", "ss256"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg, tc := fixture(t, kind)
+			in := &cfg.Inbounds[0]
+			in.Transport, in.Path = "ws", "/stream"
+			in.Network = []string{"tcp"}
+			s, err := Start(cfg, include.Lookup)
+			check(t, err)
+			defer s.Close()
+			for _, stage := range []string{"handshake", "relay"} {
+				t.Run(stage, func(t *testing.T) {
+					raw, err := net.DialTimeout("tcp", s.listeners[loopback].Addr().String(), time.Second)
+					check(t, err)
+					defer raw.Close()
+					check(t, raw.SetDeadline(time.Now().Add(4*time.Second)))
+					c := raw
+					if tc != nil {
+						c = tls.Client(raw, tc)
+					}
+					c, err = testclient.WebSocket(t.Context(), c, "ws://example.org/stream")
+					check(t, err)
+					defer c.Close()
+					if stage == "relay" {
+						stream := dialProtocol(t, s, kind, c, echo(t))
+						defer stream.Close()
+						exchange(t, stream, []byte("hello"))
+					}
+					var accepted weak.Pointer[net.TCPConn]
+					s.mu.Lock()
+					for a := range s.active {
+						accepted = weak.Make(a.raw.(*net.TCPConn))
+					}
+					s.mu.Unlock()
+					if accepted.Value() == nil {
+						t.Fatal("missing active WebSocket connection")
+					}
+					check(t, raw.Close())
+					eventually(t, func() bool {
+						runtime.GC()
+						return accepted.Value() == nil
+					})
+				})
 			}
 		})
 	}
