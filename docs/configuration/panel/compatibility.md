@@ -74,6 +74,7 @@ V2 的 `node_config` 格式同时要求 `report_ack` 和 `report_parts`。确认
 | 面板字段 | Mio 处理方式 |
 | --- | --- |
 | `tls: 2` 和 `tls_settings` | VLESS 或 Trojan 的 REALITY，需授权[目标主机和端口](permissions.md#reality-targets) |
+| `network: ws` | WebSocket 入站精确匹配 `networkSettings.path`，忽略 `host` 和 `headers.Host`。路径不匹配或收到普通 HTTP 请求时返回 `404`。本地入站仍按配置匹配 `host` |
 | `network: xhttp` 或 `splithttp` | 从 `networkSettings` 及 `extra` 读取 [XHTTP](../shared/transport.md#xhttp) 参数 |
 | `network: mkcp` 或 `kcp` | 从 `networkSettings` 读取 [mKCP](../shared/transport.md#mkcp) 参数 |
 | `plugin`、`plugin_opts` | 使用内置 WebSocket 或[已授权插件](permissions.md#plugins) |

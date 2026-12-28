@@ -76,6 +76,9 @@ func makeNode(in option.Inbound, cred adapter.Credentials, old *node, factory ad
 		r.Key = v
 		in.Reality = &r
 	}
+	if panel != nil && in.Transport == "ws" {
+		in.Host = ""
+	}
 	if err := in.Validate(); err != nil {
 		return nil, err
 	}

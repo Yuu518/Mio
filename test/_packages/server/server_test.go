@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
@@ -191,6 +193,45 @@ func TestProtocols(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkWebSocketResponse(t *testing.T, addr string, tc *tls.Config, url string, upgrade bool, want int) {
+	t.Helper()
+	raw, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr, tc)
+	check(t, err)
+	defer raw.Close()
+	check(t, raw.SetDeadline(time.Now().Add(4*time.Second)))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	check(t, err)
+	if upgrade {
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Sec-WebSocket-Version", "13")
+		req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	}
+	check(t, req.Write(raw))
+	resp, err := http.ReadResponse(bufio.NewReader(raw), req)
+	if want == 0 && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)) {
+		return
+	}
+	check(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		t.Fatalf("%s: got %d, want %d", url, resp.StatusCode, want)
+	}
+}
+
+func TestLocalWebSocketHost(t *testing.T) {
+	cfg, tc := fixture(t, "trojan")
+	in := &cfg.Inbounds[0]
+	in.Transport, in.Path, in.Host = "ws", "/stream", "example.org"
+	s, err := Start(cfg, include.Lookup)
+	check(t, err)
+	defer s.Close()
+	addr := s.listeners[loopback].Addr().String()
+	checkWebSocketResponse(t, addr, tc, "https://example.org/stream", true, http.StatusSwitchingProtocols)
+	checkWebSocketResponse(t, addr, tc, "https://other.example.org/stream", true, 0)
+	checkWebSocketResponse(t, addr, tc, "https://example.org/stream", false, 0)
 }
 
 func TestWebSocketDisconnect(t *testing.T) {

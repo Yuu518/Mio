@@ -44,20 +44,35 @@ type stream struct {
 
 func (s stream) Read(p []byte) (int, error) { return s.reader.Read(p) }
 
+type Options struct {
+	Path, Host      string
+	Framed          bool
+	RespondNotFound bool
+}
+
 func Upgrade(ctx context.Context, conn net.Conn, path, host string, framed bool) (net.Conn, error) {
-	if path == "" {
-		path = "/"
+	return Options{Path: path, Host: host, Framed: framed}.Upgrade(ctx, conn)
+}
+
+func (o Options) Upgrade(ctx context.Context, conn net.Conn) (net.Conn, error) {
+	if o.Path == "" {
+		o.Path = "/"
 	}
 	r := bufio.NewReader(io.LimitReader(conn, 16384))
 	req, err := http.ReadRequest(r)
 	if err != nil {
 		return nil, err
 	}
-	if req.Method != "GET" || req.Proto != "HTTP/1.1" || req.URL.Path != path || host != "" && !strings.EqualFold(req.Host, host) || req.ContentLength != 0 || len(req.TransferEncoding) != 0 || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+	if req.Method != "GET" || req.Proto != "HTTP/1.1" || req.URL.Path != o.Path || o.Host != "" && !strings.EqualFold(req.Host, o.Host) || req.ContentLength != 0 || len(req.TransferEncoding) != 0 || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+		if o.RespondNotFound {
+			if _, err := io.WriteString(conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); err != nil {
+				return nil, err
+			}
+		}
 		return nil, errors.New("invalid HTTP upgrade")
 	}
 	w := &handshake{Conn: conn, reader: r, header: make(http.Header)}
-	if framed {
+	if o.Framed {
 		ws, err := websocket.Accept(w, req, nil)
 		if err != nil {
 			return nil, err

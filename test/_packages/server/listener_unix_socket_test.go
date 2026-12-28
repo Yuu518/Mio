@@ -71,13 +71,13 @@ route:
 	old := slog.Default()
 	slog.SetDefault(logger.Logger)
 	defer slog.SetDefault(old)
-	connect := func(network, address string) net.Conn {
+	connect := func(network, address, url string) net.Conn {
 		t.Helper()
 		raw, err := net.DialTimeout(network, address, time.Second)
 		check(t, err)
 		t.Cleanup(func() { raw.Close() })
 		check(t, raw.SetDeadline(time.Now().Add(4*time.Second)))
-		c, err := testclient.WebSocket(t.Context(), tls.Client(raw, tc), "ws://example.org/stream")
+		c, err := testclient.WebSocket(t.Context(), tls.Client(raw, tc), url)
 		check(t, err)
 		t.Cleanup(func() { c.Close() })
 		check(t, testclient.Trojan(c, target, testUUID))
@@ -96,8 +96,10 @@ route:
 		if len(plan.nodes) != 1 || plan.sockets[path] != addr || plan.nodes[addr] == nil {
 			t.Fatal("missing shared node", i)
 		}
-		a := connect("tcp", addr)
-		b := connect("unix", path)
+		a := connect("tcp", addr, "ws://first.example.org/stream")
+		b := connect("unix", path, "ws://second.example.org:8443/stream?ed=2048")
+		checkWebSocketResponse(t, addr, tc, "https://first.example.org/stream/other", true, http.StatusNotFound)
+		checkWebSocketResponse(t, addr, tc, "https://first.example.org/stream", false, http.StatusNotFound)
 		n := plan.nodes[addr]
 		if n.accepted.Load() != 2 || n.users.Get(7).count.Load() != 2 {
 			t.Fatal("connections not counted together")

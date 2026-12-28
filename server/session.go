@@ -91,8 +91,9 @@ func (a *session) process(ctx context.Context, n *node) {
 	}
 	framed := n.transport == "ws"
 	if framed || n.transport == "httpupgrade" {
+		opt := websocket.Options{Path: n.path, Host: n.host, Framed: framed, RespondNotFound: framed && n.panel != nil}
 		var err error
-		c, err = websocket.Upgrade(ctx, c, n.path, n.host, framed)
+		c, err = opt.Upgrade(ctx, c)
 		if err != nil {
 			a.handshakeFailed("upgrade", err)
 			return
