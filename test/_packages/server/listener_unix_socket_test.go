@@ -21,6 +21,19 @@ import (
 	"mio/test/client"
 )
 
+func leaveUnixSocket(t *testing.T, path string) {
+	t.Helper()
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	check(t, err)
+	ln.SetUnlinkOnClose(false)
+	check(t, ln.Close())
+	info, err := os.Lstat(path)
+	check(t, err)
+	if info.Mode()&os.ModeSocket == 0 {
+		t.Fatal("expected a leftover Unix socket")
+	}
+}
+
 func TestUnixPanel(t *testing.T) {
 	seed, tc := fixture(t, "vless")
 	dir := filepath.Dir(seed.Inbounds[0].TLS.CertFile)
@@ -86,6 +99,7 @@ route:
 	}
 	for i := range 2 {
 		offline.Store(i == 1)
+		leaveUnixSocket(t, path)
 		s, err := Start(cfg, include.Lookup)
 		check(t, err)
 		t.Cleanup(func() { s.Close() })
@@ -157,11 +171,20 @@ func TestUnixLocal(t *testing.T) {
 		exchange(t, c, []byte("VMess"))
 	}
 	path := filepath.Join(dir, "a.sock")
+	leaveUnixSocket(t, path)
 	s, err := Start(load("", "a.sock"), include.Lookup)
 	check(t, err)
 	defer s.Close()
 	if len(s.listeners) != 1 || s.listeners[path] == nil {
 		t.Fatal("unexpected port listener")
+	}
+	duplicate := load("", "a.sock")
+	duplicate.State.Path = filepath.Join(dir, "other.db")
+	if other, err := Start(duplicate, include.Lookup); err == nil {
+		other.Close()
+		t.Fatal("replaced active Unix listener")
+	} else if logging.Reason(err) != "address_in_use" {
+		t.Fatal("unexpected listener conflict", err)
 	}
 	connect("unix", path)
 	held, err := net.Listen("tcp", loopback)

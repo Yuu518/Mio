@@ -144,7 +144,7 @@ func (s *Server) bind(next *plan) (map[string]net.Listener, map[string]*listener
 			}
 			sockets[path] = addr
 			if s.listeners[path] == nil {
-				ln, err := net.Listen("unix", path)
+				ln, err := listener.ListenUnix(s.ctx, path)
 				if err != nil {
 					return rollback(err)
 				}
